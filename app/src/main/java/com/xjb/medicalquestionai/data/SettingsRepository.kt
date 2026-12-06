@@ -110,11 +110,19 @@ class SecureKeyStore(private val context: Context) {
                 "$KEY_PROFILE_PREFIX$profileId"
             }
 
-        /** 清理剪贴板粘贴时常见的换行、空格与零宽字符。 */
-        fun sanitizeApiKey(raw: String): String = buildString(raw.length) {
-            for (ch in raw) {
-                if (!ch.isWhitespace() && ch != '\u200B' && ch != '\u200C' && ch != '\u200D' && ch != '\uFEFF') {
-                    append(ch)
+        /** 清理剪贴板粘贴时常见的 Bearer 前缀、换行、空格与零宽字符。 */
+        fun sanitizeApiKey(raw: String): String {
+            val trimmed = raw.trim { it.isWhitespace() || it == '\u200B' || it == '\u200C' || it == '\u200D' || it == '\uFEFF' }
+            val withoutBearer = if (trimmed.length > 7 && trimmed.startsWith("bearer", ignoreCase = true) && trimmed[6].isWhitespace()) {
+                trimmed.substring(6)
+            } else {
+                trimmed
+            }
+            return buildString(withoutBearer.length) {
+                for (ch in withoutBearer) {
+                    if (!ch.isWhitespace() && ch != '\u200B' && ch != '\u200C' && ch != '\u200D' && ch != '\uFEFF') {
+                        append(ch)
+                    }
                 }
             }
         }

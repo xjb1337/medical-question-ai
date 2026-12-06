@@ -203,7 +203,10 @@ fun SettingsScreen(
                         title = "模型服务（OpenAI 兼容）",
                         trailing = {
                             TextButton(
-                                onClick = { creatingProfile = true },
+                                onClick = {
+                                    editingProfile = null
+                                    creatingProfile = true
+                                },
                                 enabled = !isTesting
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -227,7 +230,10 @@ fun SettingsScreen(
                                     canDelete = settings.serviceProfiles.size > 1,
                                     enabled = !isTesting,
                                     onSelect = { viewModel.selectProfile(profile.id) },
-                                    onEdit = { editingProfile = profile },
+                                    onEdit = {
+                                        creatingProfile = false
+                                        editingProfile = profile
+                                    },
                                     onDelete = { deletingProfile = profile }
                                 )
                             }

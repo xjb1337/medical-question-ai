@@ -3,7 +3,11 @@ package com.xjb.medicalquestionai.data
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.xjb.medicalquestionai.SettingsCoordinator
 import com.xjb.medicalquestionai.ui.AuditKeyStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -264,5 +268,34 @@ class OpenAiCompatibilityTest {
         assertEquals(true, ProviderCatalog.inferModelSupportsImages("Qwen/Qwen2.5-VL-72B-Instruct"))
         assertEquals(false, ProviderCatalog.inferModelSupportsImages("deepseek-ai/DeepSeek-R1"))
         assertNull(ProviderCatalog.inferModelSupportsImages("some-proprietary-text-model"))
+    }
+
+    @Test
+    fun coordinatorUpsertProfileSanitizesBearerPrefixAndNewlinesInApiKey() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("app_settings", 0).edit().clear().commit()
+        val repo = SettingsRepository(app, SecureKeyStore(app))
+        val coordinator = SettingsCoordinator(
+            settingsRepository = repo,
+            client = DeepSeekClient(OkHttpClient()),
+            settings = repo.settings,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        val gemini = ProviderCatalog.createDraftFromPreset(
+            ProviderCatalog.findPreset(ProviderCatalog.PRESET_GEMINI)!!,
+            uniqueId = "gemini_test"
+        )
+        var errorMsg: String? = null
+        val saved = coordinator.upsertProfile(
+            profile = gemini,
+            newApiKey = "  Bearer AIzaTest\nKey9876  ",
+            activate = true,
+            onError = { errorMsg = it }
+        )
+
+        assertTrue("Expected upsertProfile to succeed, got error=$errorMsg", saved)
+        assertNull(errorMsg)
+        assertEquals("gemini_test", repo.settings.value.activeProfileId)
+        assertEquals("AIzaTestKey9876", repo.apiKey("gemini_test"))
     }
 }
