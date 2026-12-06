@@ -45,7 +45,10 @@ object ModelCatalog {
 
     fun find(id: String?): ModelSpec? = models.firstOrNull { it.id == id?.trim() }
 
-    fun displayName(id: String?): String = find(id)?.label ?: (id?.takeIf { it.isNotBlank() } ?: FLASH.label)
+    fun displayName(id: String?): String =
+        find(id)?.label
+            ?: ProviderCatalog.findModelSpec(id)?.label
+            ?: (id?.takeIf { it.isNotBlank() } ?: FLASH.label)
 
     fun capability(id: String?): ModelCapability = when (val spec = find(id)) {
         null -> ModelCapability.UNKNOWN

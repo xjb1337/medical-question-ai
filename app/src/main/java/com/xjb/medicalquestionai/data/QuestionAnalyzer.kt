@@ -38,12 +38,16 @@ class QuestionAnalyzer(
         mode: AnswerMode,
         customModelSupportsImages: Boolean = false,
         customModelStreaming: Boolean = false,
-        clickedAtElapsedRealtime: Long = SystemClock.elapsedRealtime()
+        clickedAtElapsedRealtime: Long = SystemClock.elapsedRealtime(),
+        supportsJsonMode: Boolean? = null,
+        reasoningProtocol: ReasoningProtocol? = null,
+        includeStreamUsage: Boolean? = null,
+        providerName: String? = null
     ): Flow<AnalysisEvent> = flow {
         val totalStages = 4
         val clickAt = clickedAtElapsedRealtime
-        var imageReadyAt: Long? = null
-        var requestReadyAt: Long? = null
+        var imageReadyAt: Long?
+        var requestReadyAt: Long?
         var requestBodySentAt: Long? = null
         var headersAt: Long? = null
         var firstEventAt: Long? = null
@@ -52,14 +56,19 @@ class QuestionAnalyzer(
         emit(AnalysisEvent.Stage(0, totalStages, "正在读取并压缩图片"))
         try {
             withTimeout(mode.timeoutMs) {
+            val isOfficialDeepSeek = ModelCatalog.isOfficialBaseUrl(baseUrl)
             val capability = ModelCatalog.capability(model)
-            if (draft.images.isNotEmpty() && !ModelCatalog.supportsImages(model, customModelSupportsImages)) {
-                val message = when (capability) {
-                    ModelCapability.UNSUPPORTED ->
-                        "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请切换到 DeepSeek Flash 后解析。"
-                    ModelCapability.UNKNOWN ->
-                        "当前自定义模型未声明支持图片。请在设置-高级接口中开启“自定义模型支持图片”，或切换到 DeepSeek Flash。"
-                    ModelCapability.SUPPORTED -> ""
+            val allowsImages = if (isOfficialDeepSeek) {
+                ModelCatalog.supportsImages(model, customModelSupportsImages)
+            } else {
+                customModelSupportsImages
+            }
+            if (draft.images.isNotEmpty() && !allowsImages) {
+                val message = when {
+                    isOfficialDeepSeek && capability == ModelCapability.UNSUPPORTED ->
+                        "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请切换到支持图片的模型后再试。"
+                    else ->
+                        "当前模型未开启图片识别。请在设置中切换支持图片的模型或开启图片支持。"
                 }
                 throw ApiException(message)
             }
@@ -71,10 +80,26 @@ class QuestionAnalyzer(
             val images = draft.images.map { imageStore.readBase64(it.path) }
             imageReadyAt = SystemClock.elapsedRealtime()
             emit(AnalysisEvent.Stage(1, totalStages, "正在上传题目"))
-            // 未知/自定义模型不能假设支持 JSON mode 或 thinking，否则容易被接口以 400/422 拒绝。
-            val knownModel = ModelCatalog.isOfficialBaseUrl(baseUrl) &&
-                ModelCatalog.capability(model) != ModelCapability.UNKNOWN
-            val thinkingEnabled = knownModel && mode.thinkingEnabled
+
+            val knownDeepSeek = isOfficialDeepSeek && capability != ModelCapability.UNKNOWN
+            val resolvedProtocol = reasoningProtocol ?: if (knownDeepSeek) {
+                ReasoningProtocol.DEEPSEEK_THINKING
+            } else {
+                ReasoningProtocol.NONE
+            }
+            val thinkingEnabled = mode.thinkingEnabled && (
+                resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING ||
+                    resolvedProtocol == ReasoningProtocol.OPENAI_REASONING_EFFORT
+                )
+            val resolvedJsonMode = supportsJsonMode ?: knownDeepSeek
+            val resolvedStreamUsage = includeStreamUsage ?: isOfficialDeepSeek
+            val resolvedProviderName = providerName ?: if (isOfficialDeepSeek) "DeepSeek" else "模型服务"
+            val temperature = when {
+                ProviderCatalog.rejectsTemperature(model) -> null
+                resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING && thinkingEnabled -> null
+                else -> 0.1
+            }
+
             val request = ChatRequest(
                 baseUrl = baseUrl,
                 apiKey = apiKey,
@@ -85,10 +110,13 @@ class QuestionAnalyzer(
                 ),
                 imagesBase64 = images,
                 maxTokens = mode.maxTokens,
-                temperature = if (thinkingEnabled) null else 0.1,
+                temperature = temperature,
                 thinking = ThinkingConfig(thinkingEnabled, if (thinkingEnabled) mode.reasoningEffort else null),
-                sendThinkingParam = knownModel,
-                jsonMode = knownModel
+                sendThinkingParam = resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING,
+                jsonMode = resolvedJsonMode,
+                reasoningProtocol = resolvedProtocol,
+                includeStreamUsage = resolvedStreamUsage,
+                providerName = resolvedProviderName
             )
             requestReadyAt = SystemClock.elapsedRealtime()
             val content = StringBuilder()
@@ -99,8 +127,8 @@ class QuestionAnalyzer(
             var emittedAnswerStage = false
             var finishReason: String? = null
             var sawDone = false
-            // 未知/自定义接口默认不发送流式参数；只有用户在高级设置明确声明支持时才尝试 SSE。
-            val usedStream = knownModel || customModelStreaming
+            // 未知/自定义接口默认按设置中的流式支持开关决定，官方模型始终走流式。
+            val usedStream = knownDeepSeek || customModelStreaming
             if (!usedStream) {
                 emit(AnalysisEvent.WaitingForModel)
                 val response = client.chatOnce(request, mode.timeoutMs)
@@ -112,7 +140,6 @@ class QuestionAnalyzer(
                 usage = response.usage
                 responseModel = response.model
                 finishReason = response.finishReason
-                // 非流式响应无法单独观测 headers / 首个事件，保留为未知；答案在完整响应到达时可用。
                 if (response.content.isNotBlank()) firstAnswerAt = SystemClock.elapsedRealtime()
                 sawDone = true
             } else {
@@ -180,7 +207,6 @@ class QuestionAnalyzer(
                 emit(AnalysisEvent.Preview(it))
             }
             emit(AnalysisEvent.Stage(totalStages - 1, totalStages, "正在核对答案"))
-            // 只测 parseResult 本身；等待后续正文/结束标记的时间不能算进验证耗时。
             val validationStartAt = SystemClock.elapsedRealtime()
             val parsedResult = parseResult(content.toString(), draft)
             val validationEndAt = SystemClock.elapsedRealtime()
@@ -194,7 +220,6 @@ class QuestionAnalyzer(
                     finishReason = normalizedFinishReason,
                     transportClosed = sawDone,
                     saveStatus = "pending",
-                    // 总耗时由 MainViewModel 在最终持久化结束后填写；分析器不猜保存时间。
                     totalMs = 0,
                     answerMode = mode.storageValue,
                     clickToImageReadyMs = imageReadyAt?.minus(clickAt),
@@ -227,11 +252,14 @@ class QuestionAnalyzer(
         model: String,
         baseUrl: String,
         mode: AnswerMode = AnswerMode.STANDARD,
-        customModelSupportsImages: Boolean = false
+        customModelSupportsImages: Boolean = false,
+        reasoningProtocol: ReasoningProtocol? = null,
+        includeStreamUsage: Boolean? = null,
+        providerName: String? = null
     ): FollowUpAnswer = withContext(Dispatchers.IO) {
         val request = buildFollowUpRequest(
             question, previous, followUpText, attachImages, apiKey, model, baseUrl, mode,
-            customModelSupportsImages
+            customModelSupportsImages, reasoningProtocol, includeStreamUsage, providerName
         )
         val response = client.chatOnce(request, mode.timeoutMs)
         validateFinishReason(response.finishReason, "追问回答")
@@ -249,17 +277,20 @@ class QuestionAnalyzer(
         baseUrl: String,
         mode: AnswerMode = AnswerMode.STANDARD,
         customModelSupportsImages: Boolean = false,
-        customModelStreaming: Boolean = false
+        customModelStreaming: Boolean = false,
+        reasoningProtocol: ReasoningProtocol? = null,
+        includeStreamUsage: Boolean? = null,
+        providerName: String? = null
     ): Flow<ChatStreamEvent> = flow {
         try {
             withTimeout(mode.timeoutMs) {
                 val request = buildFollowUpRequest(
                     question, previous, followUpText, attachImages, apiKey, model, baseUrl, mode,
-                    customModelSupportsImages
+                    customModelSupportsImages, reasoningProtocol, includeStreamUsage, providerName
                 )
-                val knownModel = ModelCatalog.isOfficialBaseUrl(baseUrl) &&
+                val knownDeepSeek = ModelCatalog.isOfficialBaseUrl(baseUrl) &&
                     ModelCatalog.capability(model) != ModelCapability.UNKNOWN
-                if (!knownModel && !customModelStreaming) {
+                if (!knownDeepSeek && !customModelStreaming) {
                     emit(ChatStreamEvent.ResponseStarted)
                     val response = client.chatOnce(request, mode.timeoutMs)
                     emit(ChatStreamEvent.ContentDelta(response.content))
@@ -284,18 +315,24 @@ class QuestionAnalyzer(
         model: String,
         baseUrl: String,
         mode: AnswerMode,
-        customModelSupportsImages: Boolean = false
+        customModelSupportsImages: Boolean = false,
+        reasoningProtocol: ReasoningProtocol? = null,
+        includeStreamUsage: Boolean? = null,
+        providerName: String? = null
     ): ChatRequest {
         val result = question.result ?: throw ApiException("这道题还没有可追问的解析。")
-        if (attachImages && question.imagePaths.isNotEmpty() &&
-            !ModelCatalog.supportsImages(model, customModelSupportsImages)
-        ) {
-            val message = when (ModelCatalog.capability(model)) {
-                ModelCapability.UNSUPPORTED ->
-                    "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请关闭“附带原图”或切换到 DeepSeek Flash。"
-                ModelCapability.UNKNOWN ->
-                    "当前自定义模型未声明支持图片，请关闭“附带原图”，或在设置-高级接口中开启能力声明。"
-                ModelCapability.SUPPORTED -> ""
+        val isOfficialDeepSeek = ModelCatalog.isOfficialBaseUrl(baseUrl)
+        val allowsImages = if (isOfficialDeepSeek) {
+            ModelCatalog.supportsImages(model, customModelSupportsImages)
+        } else {
+            customModelSupportsImages
+        }
+        if (attachImages && question.imagePaths.isNotEmpty() && !allowsImages) {
+            val message = when {
+                isOfficialDeepSeek && ModelCatalog.capability(model) == ModelCapability.UNSUPPORTED ->
+                    "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请关闭“附带原图”或切换支持图片的模型。"
+                else ->
+                    "当前模型未开启图片识别，请关闭“附带原图”，或在设置中开启图片支持。"
             }
             throw ApiException(message)
         }
@@ -318,9 +355,21 @@ class QuestionAnalyzer(
         }
         messages += ChatMessage("user", followUpText)
         val images = if (attachImages) question.imagePaths.map { imageStore.readBase64(it) } else emptyList()
-        val knownModel = ModelCatalog.isOfficialBaseUrl(baseUrl) &&
-            ModelCatalog.capability(model) != ModelCapability.UNKNOWN
-        val thinkingEnabled = knownModel && mode.thinkingEnabled
+        val knownDeepSeek = isOfficialDeepSeek && ModelCatalog.capability(model) != ModelCapability.UNKNOWN
+        val resolvedProtocol = reasoningProtocol ?: if (knownDeepSeek) {
+            ReasoningProtocol.DEEPSEEK_THINKING
+        } else {
+            ReasoningProtocol.NONE
+        }
+        val thinkingEnabled = mode.thinkingEnabled && (
+            resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING ||
+                resolvedProtocol == ReasoningProtocol.OPENAI_REASONING_EFFORT
+            )
+        val temperature = when {
+            ProviderCatalog.rejectsTemperature(model) -> null
+            resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING && thinkingEnabled -> null
+            else -> 0.1
+        }
         return ChatRequest(
             baseUrl = baseUrl,
             apiKey = apiKey,
@@ -328,10 +377,13 @@ class QuestionAnalyzer(
             messages = messages,
             imagesBase64 = images,
             maxTokens = mode.maxTokens,
-            temperature = if (thinkingEnabled) null else 0.1,
+            temperature = temperature,
             thinking = ThinkingConfig(thinkingEnabled, if (thinkingEnabled) mode.reasoningEffort else null),
-            sendThinkingParam = knownModel,
-            jsonMode = false
+            sendThinkingParam = resolvedProtocol == ReasoningProtocol.DEEPSEEK_THINKING,
+            jsonMode = false,
+            reasoningProtocol = resolvedProtocol,
+            includeStreamUsage = includeStreamUsage ?: isOfficialDeepSeek,
+            providerName = providerName ?: if (isOfficialDeepSeek) "DeepSeek" else "模型服务"
         )
     }
 
@@ -406,8 +458,6 @@ class QuestionAnalyzer(
         appendLine("仍然必须只输出题目要求的 JSON 对象，不要输出 Markdown。")
     }
 
-
-
     companion object {
         const val PROMPT_VERSION = "device-feedback-v3"
         internal const val MAX_FOLLOW_UP_HISTORY_CHARS = 12_000
@@ -415,7 +465,7 @@ class QuestionAnalyzer(
         private const val MAX_TOTAL_IMAGE_BYTES = 18L * 1024 * 1024
 
         /**
-         * 流式结束原因必须显式存在且只能为 stop/normal；
+         * 流式结束原因必须显式存在且只能为 stop/normal/end_turn；
          * length、content_filter、缺失或未知值都说明答案不完整，不能写入数据库冒充成功。
          */
         internal fun validateFinishReason(raw: String?, label: String = "回答"): String {
@@ -424,7 +474,7 @@ class QuestionAnalyzer(
             return when (normalized) {
                 "length" -> throw ApiException("${label}未完成（达到长度上限）。请切换到更高档位后重试。")
                 "content_filter" -> throw ApiException("${label}被模型安全策略截断，请调整题目图片或描述后重试。")
-                "stop", "normal" -> normalized
+                "stop", "normal", "end_turn" -> normalized
                 else -> throw ApiException("模型输出未正常完成（结束原因：$normalized），请重试。")
             }
         }

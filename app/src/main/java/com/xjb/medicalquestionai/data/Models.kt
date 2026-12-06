@@ -466,9 +466,55 @@ data class AppSettings(
     /** 未知/自定义模型的能力声明；官方模型仍以官方能力表为准。 */
     val customModelSupportsImages: Boolean = false,
     val customModelStreaming: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val serviceProfiles: List<ServiceProfile> = listOf(
+        ProviderCatalog.defaultDeepSeekProfile(
+            baseUrl = baseUrl,
+            model = model,
+            supportsImages = customModelSupportsImages,
+            supportsStreaming = customModelStreaming
+        )
+    ),
+    val activeProfileId: String = ProviderCatalog.PRESET_DEEPSEEK,
+    val keyStoreUnavailable: Boolean = false
 ) {
+    val activeProfile: ServiceProfile
+        get() = serviceProfiles.firstOrNull { it.id == activeProfileId }
+            ?: serviceProfiles.firstOrNull()
+            ?: ProviderCatalog.defaultDeepSeekProfile(baseUrl = baseUrl, model = model)
+
+    val isDeepSeekOfficial: Boolean
+        get() = ModelCatalog.isOfficialBaseUrl(baseUrl)
+
     val modelSupportsImages: Boolean
-        get() = ModelCatalog.supportsImages(model, customModelSupportsImages)
+        get() = if (isDeepSeekOfficial) {
+            ModelCatalog.supportsImages(model, customModelSupportsImages)
+        } else {
+            activeProfile.supportsImages || customModelSupportsImages
+        }
+
+    val effectiveStreaming: Boolean
+        get() = if (isDeepSeekOfficial && ModelCatalog.capability(model) != ModelCapability.UNKNOWN) {
+            true
+        } else {
+            activeProfile.supportsStreaming || customModelStreaming
+        }
+
+    val effectiveJsonMode: Boolean
+        get() = if (isDeepSeekOfficial && ModelCatalog.capability(model) != ModelCapability.UNKNOWN) {
+            true
+        } else {
+            activeProfile.supportsJsonMode
+        }
+
+    val effectiveReasoningProtocol: ReasoningProtocol
+        get() = if (isDeepSeekOfficial && ModelCatalog.capability(model) != ModelCapability.UNKNOWN) {
+            ReasoningProtocol.DEEPSEEK_THINKING
+        } else if (isDeepSeekOfficial) {
+            ReasoningProtocol.NONE
+        } else {
+            activeProfile.reasoningProtocol
+        }
+
     val modelLabel: String get() = ModelCatalog.displayName(model)
 }
