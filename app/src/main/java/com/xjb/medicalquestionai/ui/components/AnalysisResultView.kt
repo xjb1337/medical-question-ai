@@ -23,10 +23,13 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -159,7 +162,9 @@ fun CaptureCompletenessCard(
 fun AnalysisAnswerCard(
     result: AnalysisResult,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    revealAnswer: Boolean = true,
+    onToggleRevealAnswer: (() -> Unit)? = null
 ) {
     val isOutOfScope = result.status == "out_of_scope"
     val needsConfirmation = result.needsConfirmation
@@ -220,11 +225,40 @@ fun AnalysisAnswerCard(
                 if (compact) {
                     Tag("预览", onContainer)
                 } else if (!isOutOfScope) {
+                    if (onToggleRevealAnswer != null) {
+                        IconButton(
+                            onClick = onToggleRevealAnswer,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                if (revealAnswer) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (revealAnswer) "遮挡答案自测" else "显示答案",
+                                tint = onContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     StatusChip(result.confidenceLabel)
                 }
             }
             Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
-            if (sideBySide) {
+            if (!revealAnswer && !compact && !isOutOfScope) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = onContainer.copy(alpha = 0.08f),
+                    onClick = { onToggleRevealAnswer?.invoke() }
+                ) {
+                    Text(
+                        "答案已遮挡 · 点击揭晓",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = onContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                    )
+                }
+            } else if (sideBySide) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     SelectionContainer {
                         Text(
@@ -520,13 +554,6 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
                     )
                 },
                 items = result.pitfalls
-            )
-        }
-        SectionCard(title = "使用建议") {
-            Text(
-                "建议先遮住答案独立作答，再对照“详细解析”核对思路；如出现警示或“需要核对”，请优先复核题干识别、选项与关键数值。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (result.usage.isAvailable) {

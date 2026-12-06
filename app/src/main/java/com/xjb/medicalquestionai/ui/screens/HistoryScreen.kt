@@ -87,17 +87,30 @@ fun HistoryScreen(
     val notice by viewModel.draftNotice.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+    var onlyNeedsAttention by rememberSaveable { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var deleteQuestionId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<List<String>?>(null) }
     val matches = history?.matches.orEmpty()
     val favoriteMatches = remember(matches) { matches.filter { it.isFavorite } }
-    val visibleHistory = if (onlyFavorites) favoriteMatches else matches
+    val attentionMatches = remember(matches) {
+        matches.filter {
+            it.status in setOf("failed", "cancelled", "interrupted") ||
+                it.result?.needsConfirmation == true ||
+                it.isAnswerStale
+        }
+    }
+    val visibleHistory = when {
+        onlyFavorites -> favoriteMatches
+        onlyNeedsAttention -> attentionMatches
+        else -> matches
+    }
     val total = history?.total ?: 0
     val searching = query.isNotBlank()
     val emptyTitle = when {
         total == 0 -> "还没有历史记录"
         onlyFavorites && searching -> "没有匹配的收藏"
+        onlyNeedsAttention -> "没有待核对或失败的题目"
         searching -> "没有找到匹配的题目"
         else -> "还没有收藏的题目"
     }
@@ -163,15 +176,31 @@ fun HistoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = !onlyFavorites,
-                        onClick = { onlyFavorites = false },
+                        selected = !onlyFavorites && !onlyNeedsAttention,
+                        onClick = {
+                            onlyFavorites = false
+                            onlyNeedsAttention = false
+                        },
                         label = { Text("全部 (${matches.size})") }
                     )
                     FilterChip(
                         selected = onlyFavorites,
-                        onClick = { onlyFavorites = true },
+                        onClick = {
+                            onlyFavorites = true
+                            onlyNeedsAttention = false
+                        },
                         label = { Text("仅收藏 (${favoriteMatches.size})") }
                     )
+                    if (attentionMatches.isNotEmpty() || onlyNeedsAttention) {
+                        FilterChip(
+                            selected = onlyNeedsAttention,
+                            onClick = {
+                                onlyNeedsAttention = true
+                                onlyFavorites = false
+                            },
+                            label = { Text("待核对 (${attentionMatches.size})") }
+                        )
+                    }
                 }
             }
             if (history == null) {
@@ -189,19 +218,23 @@ fun HistoryScreen(
                     description = when {
                         total == 0 -> "拍照或粘贴题干开始解析。在解析页点按星标可以收藏题目。"
                         onlyFavorites && searching -> "可切换到全部题目，或尝试其他关键词。"
+                        onlyNeedsAttention -> "当前所有解析都已顺利完成，表现不错。"
                         searching -> "换一个关键词试试，或者清除搜索条件。"
                         else -> "在题目卡片或解析页点按星标，即可加入收藏。"
                     },
                     actionLabel = when {
                         total == 0 -> "去拍题"
-                        onlyFavorites -> "查看全部"
+                        onlyFavorites || onlyNeedsAttention -> "查看全部"
                         else -> "清除搜索"
                     },
                     onAction = {
                         focusManager.clearFocus()
                         when {
                             total == 0 -> navController.openTopLevel("home")
-                            onlyFavorites -> onlyFavorites = false
+                            onlyFavorites || onlyNeedsAttention -> {
+                                onlyFavorites = false
+                                onlyNeedsAttention = false
+                            }
                             else -> viewModel.setHistoryQuery("")
                         }
                     }

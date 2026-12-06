@@ -7,17 +7,23 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,7 +42,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -62,28 +69,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import com.xjb.medicalquestionai.MainViewModel
 import com.xjb.medicalquestionai.data.CaptureTarget
 import com.xjb.medicalquestionai.data.ImageStore
 import com.xjb.medicalquestionai.ui.components.AppTopBar
 import com.xjb.medicalquestionai.ui.components.ErrorBanner
+import com.xjb.medicalquestionai.ui.returnFromDetail
 import com.xjb.medicalquestionai.ui.theme.BrandCyan
 import com.xjb.medicalquestionai.ui.theme.BrandGradient
 import com.xjb.medicalquestionai.ui.theme.BrandGradientEnd
 import com.xjb.medicalquestionai.ui.theme.BrandMint
-import com.xjb.medicalquestionai.ui.returnFromDetail
+import kotlinx.coroutines.delay
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 @Composable
 fun CameraScreen(
@@ -117,8 +130,23 @@ fun CameraScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
+    var maxZoom by remember { mutableFloatStateOf(4f) }
+    var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var captureToken by rememberSaveable { mutableStateOf<String?>(null) }
     val activity = context.findActivityOrNull()
+
+    val galleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(ImageStore.MAX_IMAGES)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addImages(uris)
+            navController.navigate("home") {
+                popUpTo("home") { inclusive = false }
+                launchSingleTop = true
+            }
+        }
+    }
 
     fun exitCamera() {
         viewModel.invalidateCameraCapture(captureToken)
@@ -134,6 +162,13 @@ fun CameraScreen(
     }
 
     BackHandler { exitCamera() }
+
+    LaunchedEffect(focusTapOffset) {
+        if (focusTapOffset != null) {
+            delay(850)
+            focusTapOffset = null
+        }
+    }
 
     val latestCaptureToken = rememberUpdatedState(captureToken)
     DisposableEffect(lifecycleOwner, activity) {
@@ -171,7 +206,6 @@ fun CameraScreen(
         var boundProvider: ProcessCameraProvider? = null
         var boundUseCases = emptyArray<UseCase>()
         val listener = Runnable {
-            // The future may complete after the user has already left this page.
             if (disposed) return@Runnable
             try {
                 val provider = cameraProviderFuture.get()
@@ -181,12 +215,15 @@ fun CameraScreen(
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .build()
-                camera = provider.bindToLifecycle(
+                val boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
                     capture
                 )
+                camera = boundCamera
+                maxZoom = (boundCamera.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f).coerceAtMost(8f)
+                zoomRatio = 1f
                 boundProvider = provider
                 boundUseCases = arrayOf(preview, capture)
                 imageCapture = capture
@@ -198,7 +235,6 @@ fun CameraScreen(
         cameraProviderFuture.addListener(listener, executor)
         onDispose {
             disposed = true
-            // Never wait for camera initialization on the UI thread during back navigation.
             boundProvider?.unbind(*boundUseCases)
             camera = null
             imageCapture = null
@@ -279,7 +315,7 @@ fun CameraScreen(
             }
             if (permissionDenied) {
                 Spacer(Modifier.height(8.dp))
-                ErrorBanner("相机权限被关闭。可点击下方按钮重新授权，或返回首页从相册选择图片。")
+                ErrorBanner("相机权限被关闭。可重新授权或从相册选图。")
             }
             Spacer(Modifier.height(10.dp))
             Box(
@@ -288,13 +324,33 @@ fun CameraScreen(
                     .weight(1f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color.Black)
+                    .pointerInput(camera, hasPermission) {
+                        if (!hasPermission) return@pointerInput
+                        detectTapGestures { offset ->
+                            val cam = camera ?: return@detectTapGestures
+                            focusTapOffset = offset
+                            val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
+                            val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            cam.cameraControl.startFocusAndMetering(action)
+                        }
+                    }
+                    .pointerInput(camera, hasPermission, maxZoom) {
+                        if (!hasPermission) return@pointerInput
+                        detectTransformGestures { _, _, zoom, _ ->
+                            val cam = camera ?: return@detectTransformGestures
+                            val next = (zoomRatio * zoom).coerceIn(1f, maxZoom)
+                            zoomRatio = next
+                            cam.cameraControl.setZoomRatio(next)
+                        }
+                    }
             ) {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (hasPermission) {
-                    // Composition guide only: the captured image remains uncropped.
                     Canvas(Modifier.fillMaxSize().padding(28.dp)) {
                         val left = 0f
                         val right = size.width
@@ -306,11 +362,29 @@ fun CameraScreen(
                             .forEach { corner ->
                                 val dx = if (corner.x == left) arm else -arm
                                 val dy = if (corner.y == top) arm else -arm
-                                drawLine(Color.White.copy(alpha = 0.85f), corner,
-                                    Offset(corner.x + dx, corner.y), stroke)
-                                drawLine(Color.White.copy(alpha = 0.85f), corner,
-                                    Offset(corner.x, corner.y + dy), stroke)
+                                drawLine(
+                                    Color.White.copy(alpha = 0.85f), corner,
+                                    Offset(corner.x + dx, corner.y), stroke
+                                )
+                                drawLine(
+                                    Color.White.copy(alpha = 0.85f), corner,
+                                    Offset(corner.x, corner.y + dy), stroke
+                                )
                             }
+                    }
+                    focusTapOffset?.let { tap ->
+                        val boxHalfPx = with(LocalDensity.current) { 28.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (tap.x - boxHalfPx).roundToInt(),
+                                        (tap.y - boxHalfPx).roundToInt()
+                                    )
+                                }
+                                .size(56.dp)
+                                .border(2.dp, Color.White, RoundedCornerShape(12.dp))
+                        )
                     }
                 }
                 if (!hasPermission) {
@@ -386,6 +460,25 @@ fun CameraScreen(
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (hasPermission && maxZoom >= 2f) {
+                        val nextZoom = if (zoomRatio >= 1.5f) 1f else 2f
+                        Surface(
+                            onClick = {
+                                zoomRatio = nextZoom
+                                camera?.cameraControl?.setZoomRatio(nextZoom)
+                            },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.45f)
+                        ) {
+                            Text(
+                                "${((zoomRatio * 10f).roundToInt() / 10f)}×",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                     if (camera?.cameraInfo?.hasFlashUnit() == true) {
                         IconButton(
                             onClick = {
@@ -412,7 +505,7 @@ fun CameraScreen(
                         .padding(12.dp)
                 ) {
                     Text(
-                        "拍全题干和所有选项 · 保持纸面平整",
+                        "拍全题干和所有选项 · 轻触对焦",
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -422,9 +515,28 @@ fun CameraScreen(
             Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    onClick = {
+                        galleryPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = draft.images.size < ImageStore.MAX_IMAGES && !isCapturing && !isImporting,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Outlined.PhotoLibrary,
+                            contentDescription = "相册导入",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
                 Button(
                     onClick = ::capture,
                     enabled = hasPermission && !isCapturing && !isImporting,
@@ -442,6 +554,23 @@ fun CameraScreen(
                             Icons.Outlined.CameraAlt,
                             contentDescription = "拍照",
                             modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.width(56.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "${draft.images.size}/${ImageStore.MAX_IMAGES}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
