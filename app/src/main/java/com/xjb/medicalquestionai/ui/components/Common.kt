@@ -431,11 +431,13 @@ fun formatBytes(bytes: Long): String = when {
 @Composable
 fun rememberFileImageRequest(path: String, revision: Long = 0): ImageRequest {
     val context = LocalContext.current
-    val file = remember(path) { File(path) }
-    val version = "$revision-" + runCatching { "${file.lastModified()}_${file.length()}" }.getOrDefault("0")
+    val version = remember(path, revision) {
+        val file = File(path)
+        "$revision-" + runCatching { "${file.lastModified()}_${file.length()}" }.getOrDefault("0")
+    }
     return remember(context, path, version) {
         ImageRequest.Builder(context)
-            .data(file)
+            .data(File(path))
             .memoryCacheKey("$path-$version")
             .diskCacheKey("$path-$version")
             .crossfade(true)

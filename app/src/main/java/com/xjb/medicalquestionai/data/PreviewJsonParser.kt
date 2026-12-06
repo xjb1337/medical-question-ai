@@ -156,22 +156,23 @@ class PreviewJsonParser {
      */
     fun scanCompletedTopLevelFields(text: String): Map<String, String> {
         val result = linkedMapOf<String, String>()
-        val start = text.indexOf('{')
+        val source = ThinkTagSplitter.stripThinkBlocks(text)
+        val start = source.indexOf('{')
         if (start < 0) return result
         var index = start + 1
-        while (index < text.length) {
-            index = skipWhitespaceAndCommas(text, index)
-            if (index >= text.length || text[index] == '}') break
-            if (text[index] != '"') break
-            val keyEnd = findStringEnd(text, index)
+        while (index < source.length) {
+            index = skipWhitespaceAndCommas(source, index)
+            if (index >= source.length || source[index] == '}') break
+            if (source[index] != '"') break
+            val keyEnd = findStringEnd(source, index)
             if (keyEnd < 0) break
-            val key = decodeJsonString(text.substring(index, keyEnd + 1)) ?: break
-            index = skipWhitespace(text, keyEnd + 1)
-            if (index >= text.length || text[index] != ':') break
-            index = skipWhitespace(text, index + 1)
-            val valueEnd = findValueEnd(text, index)
+            val key = decodeJsonString(source.substring(index, keyEnd + 1)) ?: break
+            index = skipWhitespace(source, keyEnd + 1)
+            if (index >= source.length || source[index] != ':') break
+            index = skipWhitespace(source, index + 1)
+            val valueEnd = findValueEnd(source, index)
             if (valueEnd < 0) break
-            result[key] = text.substring(index, valueEnd + 1).trim()
+            result[key] = source.substring(index, valueEnd + 1).trim()
             index = valueEnd + 1
         }
         return result
@@ -216,7 +217,16 @@ class PreviewJsonParser {
             else -> {
                 var i = start
                 while (i < text.length && text[i] != ',' && text[i] != '}' && !text[i].isWhitespace()) i++
-                if (i == start) -1 else i - 1
+                if (i == start) {
+                    -1
+                } else if (i >= text.length) {
+                    val token = text.substring(start, i)
+                    val isCompleteLiteral = token == "true" || token == "false" || token == "null" ||
+                        token.toDoubleOrNull() != null
+                    if (isCompleteLiteral) i - 1 else -1
+                } else {
+                    i - 1
+                }
             }
         }
     }

@@ -120,9 +120,9 @@ object AnalysisResultParser {
         )
     }
 
-    /** 找到第一个完整的 JSON 对象；字符串内的花括号不会干扰配对。 */
+    /** 找到第一个完整的 JSON 对象；自动跳过 <think>...</think> 思考块，字符串内的花括号不会干扰配对。 */
     fun extractJsonObject(raw: String): String {
-        val cleaned = stripMarkdownFence(raw)
+        val cleaned = stripMarkdownFence(ThinkTagSplitter.stripThinkBlocks(raw))
         runCatching { JSONObject(cleaned) }.onSuccess { return cleaned }
         val start = cleaned.indexOf('{')
         if (start < 0) throw ApiException("模型返回的内容不是结构化答案，请重试。", raw = raw.take(1000))

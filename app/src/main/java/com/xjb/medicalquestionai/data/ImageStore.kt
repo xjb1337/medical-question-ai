@@ -121,9 +121,18 @@ class ImageStore(private val context: Context) {
         val displayFile = File(path)
         require(displayFile.exists()) { "图片文件不存在" }
         val sourceFile = cropSource(displayFile)
-        val source = decodeBounded(sourceFile, MAX_SOURCE_DIMENSION) ?: error("图片解码失败")
+        val source = try {
+            decodeBounded(sourceFile, MAX_SOURCE_DIMENSION) ?: error("图片解码失败")
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("图片过大，设备内存不足，请换一张图片或重新拍摄", e)
+        }
         val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        val rotated = try {
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        } catch (e: OutOfMemoryError) {
+            source.recycle()
+            throw ImageImportException("图片过大，设备内存不足，无法完成旋转", e)
+        }
         if (rotated !== source) source.recycle()
         var upload: Bitmap? = null
         try {
@@ -142,6 +151,8 @@ class ImageStore(private val context: Context) {
                 writeBitmap(displayFile, rotated, SOURCE_JPEG_QUALITY)
                 ImageMeta(rotated.width, rotated.height, displayFile.length())
             }
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("图片过大，设备内存不足，无法保存旋转结果", e)
         } finally {
             if (upload != null && upload !== rotated) upload.recycle()
             rotated.recycle()
@@ -151,7 +162,11 @@ class ImageStore(private val context: Context) {
     suspend fun cropCopy(path: String, rect: android.graphics.RectF): DraftImage = withContext(Dispatchers.IO) {
         val displayFile = File(path)
         require(displayFile.exists()) { "图片文件不存在" }
-        val cropped = decodeCrop(cropSource(displayFile), rect)
+        val cropped = try {
+            decodeCrop(cropSource(displayFile), rect)
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("裁剪区域过大，设备内存不足，请缩小范围后重试", e)
+        }
         val token = imageToken()
         val sourceOutput = File(imagesDir, "$SOURCE_PREFIX$token.jpg")
         val displayOutput = File(imagesDir, "$DERIVED_PREFIX$token.jpg")
@@ -169,6 +184,10 @@ class ImageStore(private val context: Context) {
                 warnings = cropWarnings(cropped.width, cropped.height, keepOriginal = true),
                 sourcePath = sourceOutput.absolutePath
             )
+        } catch (e: OutOfMemoryError) {
+            sourceOutput.delete()
+            displayOutput.delete()
+            throw ImageImportException("图片过大，设备内存不足，无法保存裁剪结果", e)
         } catch (e: Exception) {
             sourceOutput.delete()
             displayOutput.delete()
@@ -182,7 +201,11 @@ class ImageStore(private val context: Context) {
     suspend fun cropInPlace(path: String, rect: android.graphics.RectF): ImageMeta = withContext(Dispatchers.IO) {
         val displayFile = File(path)
         require(displayFile.exists()) { "图片文件不存在" }
-        val cropped = decodeCrop(cropSource(displayFile), rect)
+        val cropped = try {
+            decodeCrop(cropSource(displayFile), rect)
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("裁剪区域过大，设备内存不足，请缩小范围后重试", e)
+        }
         var upload: Bitmap? = null
         try {
             if (isOwnedImage(displayFile)) {
@@ -206,6 +229,8 @@ class ImageStore(private val context: Context) {
                     warnings = cropWarnings(cropped.width, cropped.height, keepOriginal = false)
                 )
             }
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("图片过大，设备内存不足，无法保存裁剪结果", e)
         } finally {
             if (upload != null && upload !== cropped) upload.recycle()
             cropped.recycle()
@@ -252,15 +277,19 @@ class ImageStore(private val context: Context) {
         val alreadyUploadReady = maxSide <= MAX_DIMENSION &&
             file.extension.lowercase() in JPEG_EXTENSIONS &&
             !file.name.startsWith(SOURCE_PREFIX)
-        val bytes = if (alreadyUploadReady) {
-            file.readBytes()
-        } else {
-            val upload = createUploadJpeg(file)
-            try {
-                upload.readBytes()
-            } finally {
-                upload.delete()
+        val bytes = try {
+            if (alreadyUploadReady) {
+                file.readBytes()
+            } else {
+                val upload = createUploadJpeg(file)
+                try {
+                    upload.readBytes()
+                } finally {
+                    upload.delete()
+                }
             }
+        } catch (e: OutOfMemoryError) {
+            throw ImageImportException("图片过大，设备内存不足，请减少图片数量或缩小图片后重试", e)
         }
         return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
     }
