@@ -2,7 +2,6 @@ package com.xjb.medicalquestionai.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -105,22 +105,28 @@ fun ServiceProfileEditorDialog(
     onDismiss: () -> Unit
 ) {
     val isNew = initialProfile == null
-    val initial = initialProfile ?: ProviderCatalog.createDraftFromPreset(ProviderCatalog.presets[1])
-    var presetId by remember(initial.id) { mutableStateOf(initial.presetId) }
-    var name by remember(initial.id) { mutableStateOf(initial.name) }
-    var baseUrl by remember(initial.id) { mutableStateOf(initial.baseUrl) }
-    var apiKeyInput by remember(initial.id) { mutableStateOf("") }
-    var showKey by remember { mutableStateOf(false) }
-    var model by remember(initial.id) { mutableStateOf(initial.model) }
-    var supportsImages by remember(initial.id) { mutableStateOf(initial.supportsImages) }
-    var supportsStreaming by remember(initial.id) { mutableStateOf(initial.supportsStreaming) }
-    var supportsJsonMode by remember(initial.id) { mutableStateOf(initial.supportsJsonMode) }
-    var reasoningProtocol by remember(initial.id) { mutableStateOf(initial.reasoningProtocol) }
+    val dialogKey = initialProfile?.id ?: "__new_profile__"
+    val initial = remember(dialogKey) {
+        initialProfile ?: ProviderCatalog.createDraftFromPreset(
+            preset = ProviderCatalog.presets[1],
+            uniqueId = dialogKey
+        )
+    }
+    var presetId by remember(dialogKey) { mutableStateOf(initial.presetId) }
+    var name by remember(dialogKey) { mutableStateOf(initial.name) }
+    var baseUrl by remember(dialogKey) { mutableStateOf(initial.baseUrl) }
+    var apiKeyInput by remember(dialogKey) { mutableStateOf("") }
+    var showKey by remember(dialogKey) { mutableStateOf(false) }
+    var model by remember(dialogKey) { mutableStateOf(initial.model) }
+    var supportsImages by remember(dialogKey) { mutableStateOf(initial.supportsImages) }
+    var supportsStreaming by remember(dialogKey) { mutableStateOf(initial.supportsStreaming) }
+    var supportsJsonMode by remember(dialogKey) { mutableStateOf(initial.supportsJsonMode) }
+    var reasoningProtocol by remember(dialogKey) { mutableStateOf(initial.reasoningProtocol) }
 
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var testResult by remember { mutableStateOf<DraftConnectionTestResult?>(null) }
-    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showModelPicker by remember { mutableStateOf(false) }
+    var errorText by remember(dialogKey) { mutableStateOf<String?>(null) }
+    var testResult by remember(dialogKey) { mutableStateOf<DraftConnectionTestResult?>(null) }
+    var fetchedModels by remember(dialogKey) { mutableStateOf<List<String>>(emptyList()) }
+    var showModelPicker by remember(dialogKey) { mutableStateOf(false) }
 
     val clipboard = LocalClipboardManager.current
     val activePreset = ProviderCatalog.findPreset(presetId)
@@ -133,6 +139,8 @@ fun ServiceProfileEditorDialog(
         }
     }
 
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+
     Dialog(
         onDismissRequest = { if (!isTesting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -140,20 +148,17 @@ fun ServiceProfileEditorDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+                .padding(horizontal = 16.dp)
+                .heightIn(max = maxDialogHeight),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -164,12 +169,26 @@ fun ServiceProfileEditorDialog(
                     )
                     TextButton(onClick = onDismiss, enabled = !isTesting) { Text("取消") }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+
+                Text(
+                    "服务商",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ProviderCatalog.presets.forEach { preset ->
                         FilterChip(
@@ -214,6 +233,7 @@ fun ServiceProfileEditorDialog(
                         baseUrl = it
                         errorText = null
                         testResult = null
+                        fetchedModels = emptyList()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Base URL (HTTPS)") },
@@ -244,6 +264,7 @@ fun ServiceProfileEditorDialog(
                         apiKeyInput = it
                         errorText = null
                         testResult = null
+                        fetchedModels = emptyList()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = {
@@ -267,6 +288,8 @@ fun ServiceProfileEditorDialog(
                                 if (clip.isNotBlank()) {
                                     apiKeyInput = SecureKeyStore.sanitizeApiKey(clip)
                                     errorText = null
+                                    testResult = null
+                                    fetchedModels = emptyList()
                                 }
                             }) {
                                 Icon(Icons.Outlined.ContentPaste, contentDescription = "粘贴密钥")
@@ -324,14 +347,15 @@ fun ServiceProfileEditorDialog(
                             }
                         },
                         enabled = !isTesting,
-                        modifier = Modifier.height(54.dp)
+                        modifier = Modifier.height(54.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("拉取")
+                            Text("拉取", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -377,101 +401,111 @@ fun ServiceProfileEditorDialog(
                     enabled = !isTesting,
                     onCheckedChange = { supportsJsonMode = it }
                 )
+                }
 
-                if (testResult != null) {
-                    val res = testResult!!
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = if (res.ok) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (testResult != null) {
+                        val res = testResult!!
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (res.ok) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.medium
                         ) {
-                            Icon(
-                                if (res.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp),
-                                tint = if (res.ok) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                res.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (res.ok) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (res.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                    tint = if (res.ok) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    res.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (res.ok) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
-                }
 
-                if (errorText != null) {
-                    Text(
-                        errorText!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            errorText = null
-                            testResult = null
-                            onTestConnection(
-                                baseUrl,
-                                apiKeyInput,
-                                initialProfile?.id,
-                                model,
-                                name
-                            ) { res ->
-                                testResult = res
-                                if (res.modelIds.isNotEmpty()) fetchedModels = res.modelIds
-                            }
-                        },
-                        enabled = !isTesting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Text(if (isTesting) "测试中…" else "测试连接")
+                    if (errorText != null) {
+                        Text(
+                            errorText!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
-                    Button(
-                        onClick = {
-                            val profileId = initialProfile?.id ?: "${presetId}_${UUID.randomUUID().toString().take(8)}"
-                            val profile = ServiceProfile(
-                                id = profileId,
-                                presetId = if (ModelCatalog.isOfficialBaseUrl(baseUrl)) ProviderCatalog.PRESET_DEEPSEEK else presetId,
-                                name = name.trim().ifBlank { activePreset?.name ?: "OpenAI 兼容服务" },
-                                baseUrl = baseUrl,
-                                model = model.trim(),
-                                supportsImages = supportsImages,
-                                supportsStreaming = supportsStreaming,
-                                supportsJsonMode = supportsJsonMode,
-                                reasoningProtocol = if (ModelCatalog.isOfficialBaseUrl(baseUrl)) {
-                                    ReasoningProtocol.DEEPSEEK_THINKING
-                                } else {
-                                    reasoningProtocol
-                                }
-                            )
-                            if (isNew && apiKeyInput.isBlank()) {
-                                errorText = "请填写 API 密钥"
-                                return@Button
-                            }
-                            onSave(profile, apiKeyInput.takeIf { it.isNotBlank() }) { err ->
-                                errorText = err
-                            }
-                        },
-                        enabled = !isTesting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("保存配置")
+                        OutlinedButton(
+                            onClick = {
+                                errorText = null
+                                testResult = null
+                                onTestConnection(
+                                    baseUrl,
+                                    apiKeyInput,
+                                    initialProfile?.id,
+                                    model,
+                                    name
+                                ) { res ->
+                                    testResult = res
+                                    if (res.modelIds.isNotEmpty()) fetchedModels = res.modelIds
+                                }
+                            },
+                            enabled = !isTesting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text(if (isTesting) "测试中…" else "测试连接")
+                        }
+                        Button(
+                            onClick = {
+                                val profileId = initialProfile?.id ?: "${presetId}_${UUID.randomUUID().toString().take(8)}"
+                                val profile = ServiceProfile(
+                                    id = profileId,
+                                    presetId = if (ModelCatalog.isOfficialBaseUrl(baseUrl)) ProviderCatalog.PRESET_DEEPSEEK else presetId,
+                                    name = name.trim().ifBlank { activePreset?.name ?: "OpenAI 兼容服务" },
+                                    baseUrl = baseUrl,
+                                    model = model.trim(),
+                                    supportsImages = supportsImages,
+                                    supportsStreaming = supportsStreaming,
+                                    supportsJsonMode = supportsJsonMode,
+                                    reasoningProtocol = if (ModelCatalog.isOfficialBaseUrl(baseUrl)) {
+                                        ReasoningProtocol.DEEPSEEK_THINKING
+                                    } else {
+                                        reasoningProtocol
+                                    }
+                                )
+                                if (isNew && apiKeyInput.isBlank()) {
+                                    errorText = "请填写 API 密钥"
+                                    return@Button
+                                }
+                                onSave(profile, apiKeyInput.takeIf { it.isNotBlank() }) { err ->
+                                    errorText = err
+                                }
+                            },
+                            enabled = !isTesting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("保存配置")
+                        }
                     }
                 }
             }
@@ -548,6 +582,16 @@ fun ModelPickerDialog(
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (filtered.isEmpty()) {
+                        item(key = "__empty__") {
+                            Text(
+                                "未找到匹配的模型",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                    }
                     items(filtered, key = { it }) { item ->
                         val selected = item == currentModel
                         val vision = ProviderCatalog.inferModelSupportsImages(item)

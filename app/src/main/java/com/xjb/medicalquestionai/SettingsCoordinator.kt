@@ -261,8 +261,9 @@ class SettingsCoordinator(
         activate: Boolean = true,
         onError: ((String) -> Unit)? = null
     ): Boolean {
-        if (!newApiKey.isNullOrBlank()) {
-            SecureKeyStore.validateApiKey(newApiKey)?.let { err ->
+        val sanitizedKey = newApiKey?.takeIf { it.isNotBlank() }?.let(SecureKeyStore::sanitizeApiKey)
+        if (sanitizedKey != null) {
+            SecureKeyStore.validateApiKey(sanitizedKey)?.let { err ->
                 onError?.invoke(err)
                 return false
             }
@@ -276,7 +277,7 @@ class SettingsCoordinator(
             onError?.invoke("请填写或选择模型名称")
             return false
         }
-        val saved = settingsRepository.upsertProfile(profile, newApiKey, activate)
+        val saved = settingsRepository.upsertProfile(profile, sanitizedKey, activate)
         if (saved) connectionSettingsVersion++ else onError?.invoke("服务配置保存失败")
         return saved
     }
