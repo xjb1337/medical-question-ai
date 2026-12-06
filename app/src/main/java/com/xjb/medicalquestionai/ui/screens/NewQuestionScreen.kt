@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -55,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -73,21 +76,24 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import com.xjb.medicalquestionai.MainViewModel
 import com.xjb.medicalquestionai.data.DraftImage
-import com.xjb.medicalquestionai.data.ImageCropResult
 import com.xjb.medicalquestionai.data.ImageStore
-import com.xjb.medicalquestionai.ui.openDetail
-import com.xjb.medicalquestionai.ui.openTopLevel
+import com.xjb.medicalquestionai.data.ModelCatalog
+import com.xjb.medicalquestionai.ui.components.ActiveModelPill
 import com.xjb.medicalquestionai.ui.components.AnswerModeSelector
 import com.xjb.medicalquestionai.ui.components.AppTopBar
 import com.xjb.medicalquestionai.ui.components.ErrorBanner
 import com.xjb.medicalquestionai.ui.components.QuestionTypeChips
+import com.xjb.medicalquestionai.ui.components.QuickModelSwitcherSheet
 import com.xjb.medicalquestionai.ui.components.SectionCard
 import com.xjb.medicalquestionai.ui.components.formatBytes
 import com.xjb.medicalquestionai.ui.components.rememberFileImageRequest
+import com.xjb.medicalquestionai.ui.openDetail
+import com.xjb.medicalquestionai.ui.openTopLevel
 import com.xjb.medicalquestionai.ui.theme.BrandCyan
 import com.xjb.medicalquestionai.ui.theme.BrandGradient
 import com.xjb.medicalquestionai.ui.theme.BrandGradientEnd
 import com.xjb.medicalquestionai.ui.theme.BrandMint
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,9 +110,13 @@ fun NewQuestionScreen(
     val notice by viewModel.draftNotice.collectAsState()
     val parkedDraft by viewModel.parkedDraft.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
     var editingImageId by remember { mutableStateOf<String?>(null) }
     var editingImageStartInCrop by remember { mutableStateOf(false) }
     var textExpanded by rememberSaveable { mutableStateOf(false) }
+    var showModelSwitcher by remember { mutableStateOf(false) }
     val editingImage = editingImageId?.let { id -> draft.images.firstOrNull { it.id == id } }
 
     val picker = rememberLauncherForActivityResult(
@@ -123,12 +133,17 @@ fun NewQuestionScreen(
     }
 
     val imageUnsupported = draft.images.isNotEmpty() && !settings.modelSupportsImages
+    val fallbackVisionProfile = remember(settings.serviceProfiles, settings.activeProfileId) {
+        settings.serviceProfiles.firstOrNull {
+            it.id != settings.activeProfileId && it.apiKeyConfigured && it.supportsImages
+        }
+    }
     val submitBlockedReason = when {
         isImporting -> "正在导入图片…"
         editsInFlight.isNotEmpty() -> "正在处理图片…"
         draft.text.isBlank() && draft.images.isEmpty() -> "未添加图片或文字"
         !settings.apiKeyConfigured -> "未配置密钥"
-        imageUnsupported -> "当前模型不支持图片，请切换到 DeepSeek Flash"
+        imageUnsupported -> "当前模型不支持图片，请切换支持图片的模型"
         analyzing -> "正在解析…"
         else -> null
     }
@@ -153,7 +168,8 @@ fun NewQuestionScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     if (submitBlockedReason != null && !analyzing &&
-                        (draft.text.isNotBlank() || draft.images.isNotEmpty())) {
+                        (draft.text.isNotBlank() || draft.images.isNotEmpty())
+                    ) {
                         Text(
                             submitBlockedReason,
                             style = MaterialTheme.typography.bodySmall,
@@ -164,7 +180,6 @@ fun NewQuestionScreen(
                     Button(
                         onClick = {
                             viewModel.startAnalysis { questionId ->
-                                // 清理本地预览状态，确保返回首页时不会短暂看到上一题的图片或文字。
                                 editingImageId = null
                                 textExpanded = false
                                 navController.navigate("result/$questionId") { launchSingleTop = true }
@@ -189,8 +204,10 @@ fun NewQuestionScreen(
                             Spacer(Modifier.width(10.dp))
                             Text("正在解析…")
                         } else {
-                            Text(if (draft.text.isBlank() && draft.images.isEmpty()) "添加题目后开始解析" else "开始解析",
-                                style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (draft.text.isBlank() && draft.images.isEmpty()) "添加题目后开始解析" else "开始解析",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -220,6 +237,14 @@ fun NewQuestionScreen(
                     onClick = {
                         navController.openDetail("camera?source=home&sessionId=${draft.sessionId}")
                     }
+                )
+            }
+
+            item(key = "active-model-pill", contentType = "model-pill") {
+                ActiveModelPill(
+                    settings = settings,
+                    enabled = !analyzing,
+                    onClick = { showModelSwitcher = true }
                 )
             }
 
@@ -333,12 +358,27 @@ fun NewQuestionScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "当前模型 ${settings.modelLabel} 不支持图片输入，已选择 ${draft.images.size} 张图片。请切换到 DeepSeek Flash 后再解析，图片不会被悄悄丢弃。",
+                                    "当前模型 ${settings.modelLabel} 不支持图片，已选择 ${draft.images.size} 张图片不会丢失。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
                             }
-                            TextButton(onClick = { navController.openTopLevel("settings") }) { Text("去切换模型") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (settings.isDeepSeekOfficial) {
+                                    TextButton(onClick = {
+                                        viewModel.quickSwitchModel(
+                                            settings.activeProfileId,
+                                            ModelCatalog.FLASH.id,
+                                            true
+                                        )
+                                    }) { Text("切到 DeepSeek Flash") }
+                                } else if (fallbackVisionProfile != null) {
+                                    TextButton(onClick = {
+                                        viewModel.selectProfile(fallbackVisionProfile.id)
+                                    }) { Text("切到 ${fallbackVisionProfile.name}") }
+                                }
+                                TextButton(onClick = { showModelSwitcher = true }) { Text("切换模型") }
+                            }
                         }
                     }
                 }
@@ -348,8 +388,28 @@ fun NewQuestionScreen(
                 SectionCard(
                     title = "文字题目",
                     trailing = {
-                        TextButton(onClick = { textExpanded = !textExpanded }) {
-                            Text(if (textExpanded) "收起" else "展开")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                    if (pasted.isBlank()) {
+                                        scope.launch { snackbarHostState.showSnackbar("剪贴板为空") }
+                                    } else {
+                                        viewModel.updateDraftText(
+                                            if (draft.text.isBlank()) pasted else "${draft.text.trimEnd()}\n$pasted"
+                                        )
+                                        textExpanded = true
+                                    }
+                                },
+                                enabled = !analyzing
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("粘贴")
+                            }
+                            TextButton(onClick = { textExpanded = !textExpanded }) {
+                                Text(if (textExpanded) "收起" else "展开")
+                            }
                         }
                     }
                 ) {
@@ -367,7 +427,7 @@ fun NewQuestionScreen(
                         )
                     } else {
                         Text(
-                            draft.text.ifBlank { "也可以粘贴题干与选项，直接开始解析。" },
+                            draft.text.ifBlank { "也可直接粘贴或展开输入题干与选项" },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (draft.text.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant
                             else MaterialTheme.colorScheme.onSurface,
@@ -392,13 +452,6 @@ fun NewQuestionScreen(
                         enabled = !analyzing,
                         showDescription = false
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "${settings.answerMode.description} · ${settings.modelLabel}" +
-                            if (settings.modelSupportsImages) " · 支持图片" else " · 仅文字",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -419,20 +472,32 @@ fun NewQuestionScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("连接你的 AI 助手", fontWeight = FontWeight.SemiBold)
+                                Text("连接你的 AI 模型", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "首次绑定可在设置中查看详细教程并跳转官网。",
+                                    "支持 DeepSeek、OpenAI、Gemini 等 OpenAI 兼容服务。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            TextButton(onClick = { navController.openTopLevel("settings") }) { Text("去绑定") }
+                            TextButton(onClick = { navController.openTopLevel("settings") }) { Text("去配置") }
                         }
                     }
                 }
             }
-
         }
+    }
+
+    if (showModelSwitcher) {
+        QuickModelSwitcherSheet(
+            settings = settings,
+            onSelectProfile = { profile -> viewModel.selectProfile(profile.id) },
+            onSelectModel = { profileId, modelId, supportsImg ->
+                viewModel.quickSwitchModel(profileId, modelId, supportsImg)
+            },
+            onSelectMode = viewModel::saveAnswerMode,
+            onManageServices = { navController.openTopLevel("settings") },
+            onDismiss = { showModelSwitcher = false }
+        )
     }
 
     if (editingImage != null) {
@@ -474,17 +539,25 @@ private fun CameraHeroCard(enabled: Boolean, compact: Boolean, onClick: () -> Un
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
         ) {
             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.CameraAlt, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+                Icon(
+                    Icons.Outlined.CameraAlt, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp)
+                )
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("继续拍摄", style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text("继续添加题目照片", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f))
+                    Text(
+                        "继续拍摄", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "继续添加题目照片", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                    )
                 }
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)
+                )
             }
         }
         return
@@ -501,32 +574,46 @@ private fun CameraHeroCard(enabled: Boolean, compact: Boolean, onClick: () -> Un
     ) {
         Box(Modifier.fillMaxWidth().background(Brush.linearGradient(BrandGradient))) {
             Canvas(Modifier.matchParentSize()) {
-                drawCircle(BrandMint.copy(alpha = 0.16f), size.width * 0.42f,
-                    Offset(size.width, size.height * 0.1f))
-                drawCircle(BrandCyan.copy(alpha = 0.18f), size.width * 0.25f,
-                    Offset(size.width * 0.95f, size.height * 0.95f))
+                drawCircle(
+                    BrandMint.copy(alpha = 0.16f), size.width * 0.42f,
+                    Offset(size.width, size.height * 0.1f)
+                )
+                drawCircle(
+                    BrandCyan.copy(alpha = 0.18f), size.width * 0.25f,
+                    Offset(size.width * 0.95f, size.height * 0.95f)
+                )
             }
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Text("AI 医学学习助手", style = MaterialTheme.typography.labelMedium,
-                    color = Color.White)
+                Text(
+                    "AI 医学学习助手", style = MaterialTheme.typography.labelMedium,
+                    color = Color.White
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("拍下题目\n读懂每一步", fontSize = 27.sp, lineHeight = 34.sp,
-                            fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            "拍下题目\n读懂每一步", fontSize = 27.sp, lineHeight = 34.sp,
+                            fontWeight = FontWeight.Bold, color = Color.White
+                        )
                         Spacer(Modifier.height(6.dp))
-                        Text("从参考答案到解题思路", style = MaterialTheme.typography.bodySmall,
-                            color = Color.White)
+                        Text(
+                            "从参考答案到解题思路", style = MaterialTheme.typography.bodySmall,
+                            color = Color.White
+                        )
                     }
                     Surface(shape = RoundedCornerShape(24.dp), color = Color.White.copy(alpha = 0.12f)) {
-                        Icon(Icons.Outlined.CameraAlt, contentDescription = null,
-                            modifier = Modifier.padding(16.dp).size(34.dp), tint = Color.White)
+                        Icon(
+                            Icons.Outlined.CameraAlt, contentDescription = null,
+                            modifier = Modifier.padding(16.dp).size(34.dp), tint = Color.White
+                        )
                     }
                 }
                 Spacer(Modifier.height(14.dp))
                 Surface(shape = RoundedCornerShape(50), color = Color.White, contentColor = BrandGradientEnd) {
-                    Row(Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("拍照解题", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(14.dp))
                         Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))

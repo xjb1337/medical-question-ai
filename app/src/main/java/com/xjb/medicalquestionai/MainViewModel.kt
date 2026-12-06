@@ -27,12 +27,15 @@ import com.xjb.medicalquestionai.data.ImageStore
 import com.xjb.medicalquestionai.data.ModelCapability
 import com.xjb.medicalquestionai.data.ModelCatalog
 import com.xjb.medicalquestionai.data.PendingImageReview
+import com.xjb.medicalquestionai.data.ProviderCatalog
 import com.xjb.medicalquestionai.data.Question
 import com.xjb.medicalquestionai.data.QuestionAnalyzer
 import com.xjb.medicalquestionai.data.QuestionDraft
 import com.xjb.medicalquestionai.data.QuestionRepository
 import com.xjb.medicalquestionai.data.QuestionType
+import com.xjb.medicalquestionai.data.ReasoningProtocol
 import com.xjb.medicalquestionai.data.SecureKeyStore
+import com.xjb.medicalquestionai.data.ServiceProfile
 import com.xjb.medicalquestionai.data.SettingsRepository
 import com.xjb.medicalquestionai.data.ThemeMode
 import kotlinx.coroutines.CancellationException
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -176,7 +180,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun questionFlow(id: String): Flow<Question?> = repository.observeById(id)
+    fun questionFlow(id: String): Flow<Question?> =
+        repository.observeById(id).distinctUntilChanged()
 
     fun followUps(questionId: String, answerRevision: Long): Flow<List<FollowUp>> =
         followUpRepository.observeForQuestion(questionId, answerRevision)
@@ -294,8 +299,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearParkedDraft() {
-        _parkedDraft.value?.images?.forEach { imageStore.delete(it.path) }
+        val paths = _parkedDraft.value?.images?.map { it.path }.orEmpty()
         _parkedDraft.value = null
+        if (paths.isNotEmpty()) {
+            imageStore.deleteAll(paths)
+        }
     }
 
     fun updateQuestionType(type: QuestionType) {
@@ -308,6 +316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addImages(uris: List<Uri>) {
         if (uris.isEmpty() || _isImporting.value) return
+        _analysisError.value = null
         val remaining = ImageStore.MAX_IMAGES - _draft.value.images.size
         if (remaining <= 0) {
             _draftNotice.value = "最多添加 ${ImageStore.MAX_IMAGES} 张图片"
@@ -434,10 +443,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val review = _pendingImageReview.value ?: return
         val ids = review.imageIds.toSet()
         val draft = _draft.value
-        val removed = draft.images.filter { it.id in ids }
-        removed.forEach { imageStore.delete(it.path) }
+        val removedPaths = draft.images.filter { it.id in ids }.map { it.path }
         _draft.value = draft.copy(images = ImageEditPolicy.removeByIds(draft.images, ids))
         _pendingImageReview.value = null
+        if (removedPaths.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) { imageStore.deleteAll(removedPaths) }
+        }
     }
 
     fun removeImage(id: String): Boolean {
@@ -450,9 +461,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         val image = _draft.value.images.firstOrNull { it.id == id } ?: return false
-        imageStore.delete(image.path)
         _draft.value = _draft.value.copy(images = _draft.value.images.filterNot { it.id == id })
         markPendingImageReviewHandled(id)
+        viewModelScope.launch(Dispatchers.IO) { imageStore.delete(image.path) }
         return true
     }
 
@@ -596,18 +607,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _analysisError.value = "请先输入题干或添加题目图片"
             return
         }
+        val currentSettings = settings.value
+        val activeProfile = currentSettings.activeProfile
         if (snapshot.images.isNotEmpty()) {
-            imageCapabilityError(settings.value.model)?.let {
+            imageCapabilityError(currentSettings.model, currentSettings)?.let {
                 _analysisError.value = it
                 return
             }
         }
-        val apiKey = settingsRepository.apiKey()
+        val apiKey = settingsRepository.apiKey(activeProfile.id)
         if (apiKey.isNullOrBlank()) {
             _analysisError.value = "尚未配置 API 密钥，请先到设置中填写"
             return
         }
-        val mode = settings.value.answerMode
+        val mode = currentSettings.answerMode
         val questionId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val question = Question(
@@ -623,11 +636,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             imagePaths = snapshot.images.map { it.path },
             status = "analyzing",
             result = null,
-            model = settings.value.model,
-            baseUrl = settings.value.baseUrl,
+            model = currentSettings.model,
+            baseUrl = currentSettings.baseUrl,
             errorMessage = null,
             isFavorite = false,
-            isEphemeral = !settings.value.saveHistory,
+            isEphemeral = !currentSettings.saveHistory,
             mode = mode.storageValue,
             promptVersion = QuestionAnalyzer.PROMPT_VERSION,
             inputRevision = now,
@@ -648,7 +661,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _draft.value = QuestionDraft(sessionId = UUID.randomUUID().toString())
             _pendingImageReview.value = null
             onNavigate(questionId)
-            runAnalysis(question, mode, clickedAt = clickedAt)
+            runAnalysis(question, mode, profile = activeProfile, clickedAt = clickedAt)
         }
     }
 
@@ -656,11 +669,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         question: Question,
         mode: AnswerMode,
         previous: Question? = null,
+        profile: ServiceProfile = settings.value.activeProfile,
         clickedAt: Long = SystemClock.elapsedRealtime()
     ): Boolean {
-        val apiKey = settingsRepository.apiKey()
+        val apiKey = settingsRepository.apiKey(profile.id)
         if (apiKey.isNullOrBlank()) {
-            _analysisError.value = "尚未配置 API 密钥，请先到设置中填写"
+            _analysisError.value = "当前服务「${profile.name}」尚未配置 API 密钥，请先到设置中填写"
             _isAnalyzing.value = false
             return false
         }
@@ -791,15 +805,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 privacyConfirmed = true
             )
+            val isOfficial = ModelCatalog.isOfficialBaseUrl(requestBaseUrl)
+            val knownDeepSeek = isOfficial && ModelCatalog.capability(requestModel) != ModelCapability.UNKNOWN
+            val supportsImagesForRun = if (isOfficial) {
+                ModelCatalog.supportsImages(requestModel, profile.supportsImages || settings.value.customModelSupportsImages)
+            } else {
+                profile.supportsImages
+            }
+            val streamingForRun = if (knownDeepSeek) true else profile.supportsStreaming
+            val jsonModeForRun = if (knownDeepSeek) true else profile.supportsJsonMode
+            val reasoningForRun = if (knownDeepSeek) {
+                ReasoningProtocol.DEEPSEEK_THINKING
+            } else if (isOfficial) {
+                ReasoningProtocol.NONE
+            } else {
+                profile.reasoningProtocol
+            }
+            val streamUsageForRun = isOfficial || (ProviderCatalog.findPreset(profile.presetId)?.supportsStreamUsage ?: false)
             analyzer.analyzeStream(
                 draft = draft,
                 apiKey = apiKey,
                 model = requestModel,
                 baseUrl = requestBaseUrl,
                 mode = mode,
-                customModelSupportsImages = settings.value.customModelSupportsImages,
-                customModelStreaming = settings.value.customModelStreaming,
-                clickedAtElapsedRealtime = clickedAt
+                customModelSupportsImages = supportsImagesForRun,
+                customModelStreaming = streamingForRun,
+                clickedAtElapsedRealtime = clickedAt,
+                supportsJsonMode = jsonModeForRun,
+                reasoningProtocol = reasoningForRun,
+                includeStreamUsage = streamUsageForRun,
+                providerName = profile.name
             ).collect { event ->
                 if (activeRequestId != requestId) return@collect
                 when (event) {
@@ -934,42 +969,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 e
                             }
                             val savedQuestion = if (finalSaveFailure == null) {
-                                // 第二笔写入完成后再落一次最终指标，使 totalMs 覆盖完整保存阶段。
-                                val finalSaveEnd = SystemClock.elapsedRealtime()
-                                val settled = finalQuestion.copy(
-                                    durationMs = finalSaveEnd - clickedAt,
-                                    result = finalQuestion.result?.copy(
-                                        metrics = baseMetrics?.copy(
-                                            saveStatus = "saved",
-                                            saveMs = finalSaveEnd - saveStart,
-                                            totalMs = finalSaveEnd - clickedAt
-                                        )
-                                    )
-                                )
-                                val settledFailure = try {
-                                    withContext(NonCancellable) { repository.updateAnalysis(settled) }
-                                    null
-                                } catch (e: Exception) {
-                                    e
-                                }
-                                if (settledFailure == null) {
-                                    settled
-                                } else {
-                                    val failed = settled.copy(
-                                        result = settled.result?.copy(
-                                            metrics = baseMetrics?.copy(
-                                                saveStatus = "failed",
-                                                saveMs = finalSaveEnd - saveStart,
-                                                totalMs = finalSaveEnd - clickedAt
-                                            )
-                                        )
-                                    )
-                                    runCatching { repository.updateAnalysis(failed) }
-                                    _analysisError.value =
-                                        "答案已生成，但最终指标保存失败：${settledFailure.message ?: "本地存储不可用"}。请检查存储空间后重试。"
-                                    logMetrics("save_failed", finalSaveEnd - clickedAt, failed.result?.metrics)
-                                    failed
-                                }
+                                finalQuestion
                             } else {
                                 val failed = finalQuestion.copy(
                                     result = finalQuestion.result?.copy(
@@ -1127,7 +1127,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob?.cancel()
     }
 
-    fun retryAnalysis(id: String, onSuccess: (() -> Unit)? = null) {
+    fun retryAnalysis(
+        id: String,
+        overrideMode: AnswerMode? = null,
+        overrideProfileId: String? = null,
+        overrideModel: String? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
         val clickedAt = SystemClock.elapsedRealtime()
         questionEditConflict(id)?.let {
             _analysisError.value = it
@@ -1142,15 +1148,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _analysisError.value = "这道题的追问仍在生成，请先停止追问再重答"
             return
         }
+        val currentSettings = settings.value
+        val targetProfileBase = overrideProfileId?.let { pid ->
+            currentSettings.serviceProfiles.firstOrNull { it.id == pid }
+        } ?: currentSettings.activeProfile
+        val targetModel = overrideModel?.trim()?.takeIf { it.isNotBlank() } ?: targetProfileBase.model.ifBlank { currentSettings.model }
+        val targetProfile = targetProfileBase.copy(
+            model = targetModel,
+            supportsImages = if (ModelCatalog.isOfficialBaseUrl(targetProfileBase.baseUrl)) {
+                ModelCatalog.supportsImages(targetModel, currentSettings.customModelSupportsImages)
+            } else if (overrideModel != null) {
+                ProviderCatalog.inferModelSupportsImages(targetModel) ?: targetProfileBase.supportsImages
+            } else {
+                targetProfileBase.supportsImages
+            }
+        )
         // 先占住单任务锁，再做重答前置检查，避免与 startAnalysis/其他重答并发。
         _isAnalyzing.value = true
-        val apiKey = settingsRepository.apiKey()
+        val apiKey = settingsRepository.apiKey(targetProfile.id)
         if (apiKey.isNullOrBlank()) {
             _isAnalyzing.value = false
             _analysisError.value = "尚未配置 API 密钥，请先到设置中填写"
             return
         }
-        val mode = settings.value.answerMode
+        val mode = overrideMode ?: currentSettings.answerMode
         _retryingIds.update { it + id }
         _analysisError.value = null
         _isCancelling.value = false
@@ -1161,21 +1182,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _analysisError.value = "题目不存在或已被删除"
                     return@launch
                 }
-                val targetModel = settings.value.model
-                imageCapabilityError(targetModel)?.let { message ->
-                    if (previous.imagePaths.isNotEmpty()) {
-                        _analysisError.value = message
+                if (previous.imagePaths.isNotEmpty()) {
+                    val supportsImg = if (ModelCatalog.isOfficialBaseUrl(targetProfile.baseUrl)) {
+                        ModelCatalog.supportsImages(targetModel, currentSettings.customModelSupportsImages)
+                    } else {
+                        targetProfile.supportsImages
+                    }
+                    if (!supportsImg) {
+                        _analysisError.value = imageCapabilityError(targetModel, currentSettings)
+                            ?: "当前模型不支持图片，请切换支持图片的模型后重试"
                         return@launch
                     }
                 }
                 val succeeded = runAnalysis(
                     previous.copy(
                         model = targetModel,
-                        baseUrl = settings.value.baseUrl,
+                        baseUrl = targetProfile.baseUrl,
                         mode = mode.storageValue
                     ),
                     mode,
                     previous = previous,
+                    profile = targetProfile,
                     clickedAt = clickedAt
                 )
                 if (succeeded) onSuccess?.invoke()
@@ -1211,12 +1238,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onError: (String) -> Unit = {}
     ) {
         val trimmed = newText.trim()
-        if (trimmed.isBlank()) {
-            val message = "题目文字不能为空，如需保留图片请至少补充关键词"
-            _analysisError.value = message
-            onError(message)
-            return
-        }
         canEditQuestion(id)?.let { message ->
             _analysisError.value = message
             onError(message)
@@ -1225,8 +1246,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _questionInputEdits.update { it + id }
         viewModelScope.launch {
             val error = try {
-                if (repository.updateText(id, trimmed, newType?.storageValue)) null
-                else "题目不存在或已被删除"
+                val existing = repository.getById(id)
+                when {
+                    existing == null -> "题目不存在或已被删除"
+                    trimmed.isBlank() && existing.imagePaths.isEmpty() ->
+                        "题目文字不能为空，如需保留图片请至少添加一张图片"
+                    repository.updateText(id, trimmed, newType?.storageValue) -> null
+                    else -> "题目不存在或已被删除"
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1321,7 +1348,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _followUpError.value = "解析正在生成，请等当前任务完成或先取消后再追问"
             return
         }
-        val apiKey = settingsRepository.apiKey()
+        val currentSettings = settings.value
+        val activeProfile = currentSettings.activeProfile
+        val apiKey = settingsRepository.apiKey(activeProfile.id)
         if (apiKey.isNullOrBlank()) {
             _followUpError.value = "尚未配置 API 密钥，请先到设置中填写"
             return
@@ -1372,11 +1401,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     followUpText = trimmed,
                     attachImages = attachImages,
                     apiKey = apiKey,
-                    model = settings.value.model,
-                    baseUrl = settings.value.baseUrl,
-                    mode = settings.value.answerMode,
-                    customModelSupportsImages = settings.value.customModelSupportsImages,
-                    customModelStreaming = settings.value.customModelStreaming
+                    model = currentSettings.model,
+                    baseUrl = currentSettings.baseUrl,
+                    mode = currentSettings.answerMode,
+                    customModelSupportsImages = currentSettings.modelSupportsImages,
+                    customModelStreaming = currentSettings.effectiveStreaming,
+                    reasoningProtocol = currentSettings.effectiveReasoningProtocol,
+                    includeStreamUsage = currentSettings.isDeepSeekOfficial ||
+                        (ProviderCatalog.findPreset(activeProfile.presetId)?.supportsStreamUsage ?: false),
+                    providerName = activeProfile.name
                 ).collect { event ->
                     when (event) {
                         is ChatStreamEvent.ContentDelta -> {
@@ -1631,14 +1664,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsCoordinator.saveCustomModelStreaming(enabled)
     }
 
-    private fun imageCapabilityError(model: String): String? =
-        if (ModelCatalog.supportsImages(model, settings.value.customModelSupportsImages)) null
+    fun testDraftConnection(
+        baseUrl: String,
+        rawApiKey: String,
+        profileIdForExistingKey: String?,
+        model: String,
+        providerName: String,
+        onDone: (DraftConnectionTestResult) -> Unit
+    ) {
+        settingsCoordinator.testDraftConnection(
+            baseUrl = baseUrl,
+            rawApiKey = rawApiKey,
+            profileIdForExistingKey = profileIdForExistingKey,
+            model = model,
+            providerName = providerName,
+            onDone = onDone
+        )
+    }
+
+    fun fetchSavedModels(onDone: (models: List<String>, error: String?) -> Unit) {
+        settingsCoordinator.fetchSavedModels(onDone)
+    }
+
+    fun selectProfile(profileId: String): Boolean = settingsCoordinator.selectProfile(profileId)
+
+    fun upsertProfile(
+        profile: ServiceProfile,
+        newApiKey: String? = null,
+        activate: Boolean = true,
+        onError: ((String) -> Unit)? = null
+    ): Boolean = settingsCoordinator.upsertProfile(profile, newApiKey, activate, onError)
+
+    fun deleteProfile(profileId: String): Boolean = settingsCoordinator.deleteProfile(profileId)
+
+    fun quickSwitchModel(profileId: String, model: String, supportsImages: Boolean? = null) {
+        settingsCoordinator.quickSwitchModel(profileId, model, supportsImages)
+    }
+
+    private fun imageCapabilityError(model: String, config: AppSettings = settings.value): String? =
+        if (config.modelSupportsImages) null
         else when (ModelCatalog.capability(model)) {
             ModelCapability.SUPPORTED -> null
             ModelCapability.UNSUPPORTED ->
-                "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请切换到 DeepSeek Flash 后解析"
+                "当前模型 ${ModelCatalog.displayName(model)} 不支持图片，请切换到支持图片的模型（如 DeepSeek Flash / GPT-4o / Gemini）后解析"
             ModelCapability.UNKNOWN ->
-                "当前自定义模型未声明支持图片。请关闭图片，或在“设置-高级接口”中开启“自定义模型支持图片”。"
+                "当前模型未开启图片识别。请关闭图片，或在设置中开启“图片识别”或切换到支持图片的模型。"
         }
 
     private fun stageTitles(mode: AnswerMode): List<String> = listOf(

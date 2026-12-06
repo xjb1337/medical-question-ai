@@ -202,4 +202,7 @@ class AuditKeyStore {
     @Implementation fun getApiKey(): String? = null
     @Implementation fun saveApiKey(key: String) = Unit
     @Implementation fun clearApiKey() = Unit
+    @Implementation fun getApiKey(profileId: String): String? = null
+    @Implementation fun saveApiKey(key: String, profileId: String) = Unit
+    @Implementation fun clearApiKey(profileId: String) = Unit
 }

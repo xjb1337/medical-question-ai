@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -133,6 +136,8 @@ import com.xjb.medicalquestionai.ui.components.SectionCard
 import com.xjb.medicalquestionai.ui.components.SeenOptionsCard
 import com.xjb.medicalquestionai.ui.components.rememberFileImageRequest
 import com.xjb.medicalquestionai.ui.components.QuestionImageViewer
+import com.xjb.medicalquestionai.ui.components.QuickModelSwitcherSheet
+import com.xjb.medicalquestionai.ui.openTopLevel
 import com.xjb.medicalquestionai.ui.returnFromDetail
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -181,7 +186,10 @@ fun ResultScreen(
         derivedStateOf { listState.canScrollForward && listState.firstVisibleItemIndex > 1 }
     }
 
+    val settings by viewModel.settings.collectAsState()
     var showEditDialog by remember { mutableStateOf(false) }
+    var showModelSwitcher by remember { mutableStateOf(false) }
+    var answerRevealed by rememberSaveable(questionId) { mutableStateOf(true) }
     var editSaving by remember { mutableStateOf(false) }
     var editError by remember { mutableStateOf<String?>(null) }
     var preparingNext by remember { mutableStateOf(false) }
@@ -243,6 +251,11 @@ fun ResultScreen(
     val messages by remember(viewModel, questionId, question?.answerRevision) {
         viewModel.followUps(questionId, question?.answerRevision ?: 0L)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        }
+    }
     val questionDate = remember(question?.createdAt) {
         question?.let { SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA).format(Date(it.createdAt)) }
     }
@@ -253,6 +266,7 @@ fun ResultScreen(
             try {
                 val outcome = viewModel.stopQuestionWork(questionId, StopReason.PAGE_EXIT, workIdentity)
                 if (outcome.stopped && !outcome.ignored) {
+                    viewModel.consumeAnalysisError()
                     navController.returnFromDetail()
                 } else {
                     snackbarHostState.showSnackbar(outcome.message ?: "任务状态已变化，请重试返回")
@@ -410,7 +424,15 @@ fun ResultScreen(
                         }
                         if (analysisError != null) {
                             item(key = "analysis-error", contentType = "error") {
-                                ErrorBanner(analysisError!!, onDismiss = viewModel::consumeAnalysisError)
+                                Column {
+                                    ErrorBanner(analysisError!!, onDismiss = viewModel::consumeAnalysisError)
+                                    if (analysisError!!.contains("密钥") || analysisError!!.contains("接口") || analysisError!!.contains("模型")) {
+                                        TextButton(onClick = {
+                                            viewModel.consumeAnalysisError()
+                                            navController.openTopLevel("settings")
+                                        }) { Text("前往服务设置") }
+                                    }
+                                }
                             }
                         }
                         if (addingImages) {
@@ -426,7 +448,8 @@ fun ResultScreen(
                                     title = banner.title,
                                     message = banner.message,
                                     retryEnabled = canChangeQuestion,
-                                    onRetry = { viewModel.retryAnalysis(questionId) }
+                                    onRetry = { viewModel.retryAnalysis(questionId) },
+                                    onSwitchModelRetry = { showModelSwitcher = true }
                                 )
                             }
                         }
@@ -464,7 +487,13 @@ fun ResultScreen(
                                     InfoBanner("题目已修改，当前显示的是修改前的旧答案；请点击“重新解析”生成对应新题目的答案。")
                                 }
                             }
-                            item(key = "answer", contentType = "answer") { AnalysisAnswerCard(result = result) }
+                            item(key = "answer", contentType = "answer") {
+                                AnalysisAnswerCard(
+                                    result = result,
+                                    revealAnswer = answerRevealed,
+                                    onToggleRevealAnswer = { answerRevealed = !answerRevealed }
+                                )
+                            }
                             if (result.needsCaptureCompletenessReview) {
                                 item(key = "capture-completeness", contentType = "notice") {
                                     CaptureCompletenessCard(
@@ -508,7 +537,8 @@ fun ResultScreen(
                                         title = banner.title,
                                         message = banner.message,
                                         retryEnabled = canChangeQuestion,
-                                        onRetry = { viewModel.retryAnalysis(questionId) }
+                                        onRetry = { viewModel.retryAnalysis(questionId) },
+                                        onSwitchModelRetry = { showModelSwitcher = true }
                                     )
                                 }
                             }
@@ -562,7 +592,8 @@ fun ResultScreen(
                                     },
                                     onEditQuestion = { showEditDialog = true },
                                     onAddImages = openImagePicker,
-                                    onRetry = { viewModel.retryAnalysis(questionId) }
+                                    onRetry = { viewModel.retryAnalysis(questionId) },
+                                    onSwitchModelRetry = { showModelSwitcher = true }
                                 )
                             }
                             followUpItems(
@@ -570,6 +601,10 @@ fun ResultScreen(
                                     stream = followUpStream,
                                     sending = sendingFollowUp,
                                     error = followUpError,
+                                    onCopyMessage = { copyText ->
+                                        clipboard.setText(AnnotatedString(copyText))
+                                        scope.launch { snackbarHostState.showSnackbar("已复制追问内容") }
+                                    },
                                     onStop = { viewModel.cancelFollowUp(questionId) },
                                     onDismissError = { viewModel.consumeFollowUpError() }
                                 )
@@ -626,10 +661,39 @@ fun ResultScreen(
         }
     }
 
+    if (showModelSwitcher && question != null) {
+        QuickModelSwitcherSheet(
+            settings = settings,
+            title = "选择模型并重新解析",
+            onSelectProfile = { profile ->
+                showModelSwitcher = false
+                viewModel.selectProfile(profile.id)
+                viewModel.retryAnalysis(questionId, overrideProfileId = profile.id)
+            },
+            onSelectModel = { profileId, modelId, supportsImg ->
+                showModelSwitcher = false
+                viewModel.quickSwitchModel(profileId, modelId, supportsImg)
+                viewModel.retryAnalysis(
+                    questionId,
+                    overrideProfileId = profileId,
+                    overrideModel = modelId
+                )
+            },
+            onSelectMode = { mode ->
+                showModelSwitcher = false
+                viewModel.saveAnswerMode(mode)
+                viewModel.retryAnalysis(questionId, overrideMode = mode)
+            },
+            onManageServices = { navController.openTopLevel("settings") },
+            onDismiss = { showModelSwitcher = false }
+        )
+    }
+
     if (showEditDialog && question != null) {
         EditQuestionDialog(
             initialText = question.questionText,
             initialType = QuestionType.fromStorage(question.questionType),
+            hasImages = question.imagePaths.isNotEmpty(),
             retrying = running != null || editSaving,
             error = editError,
             onDismiss = {
@@ -895,7 +959,8 @@ private fun ResultStatusBanner(
     title: String,
     message: String,
     retryEnabled: Boolean,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onSwitchModelRetry: () -> Unit
 ) {
     val container = when (tone) {
         BannerTone.ERROR -> MaterialTheme.colorScheme.errorContainer
@@ -921,16 +986,30 @@ private fun ResultStatusBanner(
             Spacer(Modifier.height(6.dp))
             Text(message, style = MaterialTheme.typography.bodySmall, color = onContainer)
             Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onRetry,
-                enabled = retryEnabled,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("重新解析")
+                Button(
+                    onClick = onRetry,
+                    enabled = retryEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("重新解析")
+                }
+                OutlinedButton(
+                    onClick = onSwitchModelRetry,
+                    enabled = retryEnabled,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("换模型")
+                }
             }
         }
     }
@@ -993,7 +1072,8 @@ private fun ResultActions(
     onShare: () -> Unit,
     onEditQuestion: () -> Unit,
     onAddImages: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onSwitchModelRetry: () -> Unit
 ) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -1051,6 +1131,16 @@ private fun ResultActions(
             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(6.dp))
             Text("重新解析")
+        }
+        OutlinedButton(
+            onClick = onSwitchModelRetry,
+            enabled = !busy,
+            modifier = Modifier.heightIn(min = 44.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp)
+        ) {
+            Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("换模型重答")
         }
     }
 }
@@ -1209,6 +1299,7 @@ private fun LazyListScope.followUpItems(
     stream: FollowUpStreamState?,
     sending: Boolean,
     error: String?,
+    onCopyMessage: (String) -> Unit,
     onStop: () -> Unit,
     onDismissError: () -> Unit
 ) {
@@ -1216,7 +1307,7 @@ private fun LazyListScope.followUpItems(
         SectionCard(title = "继续追问") {}
     }
     items(messages, key = { "follow_up_${it.id}" }, contentType = { "follow_up_message" }) { message ->
-        FollowUpBubble(message)
+        FollowUpBubble(message, onCopy = onCopyMessage)
     }
     if (sending || stream?.sending == true) {
         item(key = "follow_up_stream", contentType = "follow_up_stream") {
@@ -1314,7 +1405,7 @@ private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit
 }
 
 @Composable
-private fun FollowUpBubble(item: FollowUp) {
+private fun FollowUpBubble(item: FollowUp, onCopy: (String) -> Unit) {
     val isUser = item.role == "user"
     val readableContent = remember(item.content, isUser) {
         when {
@@ -1342,18 +1433,41 @@ private fun FollowUpBubble(item: FollowUp) {
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Text(
-                    readableContent,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!isUser && item.usage.isAvailable) {
-                    Spacer(Modifier.height(4.dp))
+                SelectionContainer {
                     Text(
-                        "用量 ${item.usage.totalTokens} tokens",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        readableContent,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (!isUser && readableContent.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (item.usage.isAvailable) {
+                            Text(
+                                "用量 ${item.usage.totalTokens} tokens",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        IconButton(
+                            onClick = { onCopy(readableContent) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = "复制追问回答",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1391,6 +1505,7 @@ private fun FilledTonalMiniButton(modifier: Modifier = Modifier, onClick: () -> 
 private fun EditQuestionDialog(
     initialText: String,
     initialType: QuestionType,
+    hasImages: Boolean,
     retrying: Boolean,
     error: String?,
     onDismiss: () -> Unit,
@@ -1422,6 +1537,9 @@ private fun EditQuestionDialog(
                     onValueChange = { text = it },
                     minLines = 5,
                     maxLines = 10,
+                    placeholder = {
+                        if (hasImages) Text("可选：补充文字描述或限定词…")
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1429,7 +1547,7 @@ private fun EditQuestionDialog(
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(text, type) },
-                enabled = text.isNotBlank() && !retrying
+                enabled = (text.isNotBlank() || hasImages) && !retrying
             ) { Text("保存并重新解析") }
         },
         dismissButton = {
