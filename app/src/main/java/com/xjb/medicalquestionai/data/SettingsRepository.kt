@@ -145,7 +145,20 @@ class SettingsRepository(context: Context, private val keyStore: SecureKeyStore)
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    @Volatile
+    private var suppressListener = false
+
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (!suppressListener) _settings.value = load()
+    }
+
+    private inline fun editPrefsAndReload(block: android.content.SharedPreferences.Editor.() -> Unit) {
+        suppressListener = true
+        try {
+            prefs.edit().apply(block).apply()
+        } finally {
+            suppressListener = false
+        }
         _settings.value = load()
     }
 
@@ -197,21 +210,19 @@ class SettingsRepository(context: Context, private val keyStore: SecureKeyStore)
             if (it.id == updatedActive.id) updatedActive else it
         }
         // 用户主动保存模型就是一次明确选择；标记迁移版本已到最新，避免下次启动把旧模型名再次迁移。
-        prefs.edit()
-            .putString(KEY_MODEL, trimmed)
-            .putBoolean(KEY_CUSTOM_MODEL_IMAGES, inferredImages)
-            .putString(KEY_SERVICE_PROFILES, ServiceProfile.listToJson(updatedProfiles))
-            .putInt(KEY_SETTINGS_VERSION, SettingsMigrations.CURRENT_VERSION)
-            .apply()
-        _settings.value = load()
+        editPrefsAndReload {
+            putString(KEY_MODEL, trimmed)
+            putBoolean(KEY_CUSTOM_MODEL_IMAGES, inferredImages)
+            putString(KEY_SERVICE_PROFILES, ServiceProfile.listToJson(updatedProfiles))
+            putInt(KEY_SETTINGS_VERSION, SettingsMigrations.CURRENT_VERSION)
+        }
     }
 
     fun saveAnswerMode(mode: AnswerMode) {
-        prefs.edit()
-            .putString(KEY_ANSWER_MODE, mode.storageValue)
-            .putInt(KEY_SETTINGS_VERSION, SettingsMigrations.CURRENT_VERSION)
-            .apply()
-        _settings.value = load()
+        editPrefsAndReload {
+            putString(KEY_ANSWER_MODE, mode.storageValue)
+            putInt(KEY_SETTINGS_VERSION, SettingsMigrations.CURRENT_VERSION)
+        }
     }
 
     fun saveBaseUrl(url: String): Boolean {

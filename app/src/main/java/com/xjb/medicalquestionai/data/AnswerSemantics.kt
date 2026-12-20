@@ -254,7 +254,7 @@ object AnswerSemantics {
     fun normalizeAnswerOptions(values: List<String>): List<String> = values.flatMap { raw ->
         val value = raw.trim()
         if (value.isEmpty()) return@flatMap emptyList()
-        val separated = value.split(Regex("[,，、/;；\\s]+|和")).filter { it.isNotBlank() }
+        val separated = value.split(ANSWER_SEPARATOR_REGEX).filter { it.isNotBlank() }
         when {
             separated.size > 1 && separated.all { optionLetter(it) != null } ->
                 separated.mapNotNull(::optionLetter)
@@ -329,7 +329,10 @@ object AnswerSemantics {
                 !optionsSeen.fieldValid -> "options_seen 格式异常（应为数组），请核对选项。"
                 !optionsSeen.itemsValid || optionsSeen.values.isEmpty() ->
                     "options_seen 中存在缺少字母或原文为空的选项，请核对。"
-                letters.isNotEmpty() && letters.any { it !in optionsSeen.values.map { option -> option.letter } } ->
+                letters.isNotEmpty() && run {
+                    val seenLetters = optionsSeen.values.mapTo(mutableSetOf()) { it.letter }
+                    letters.any { it !in seenLetters }
+                } ->
                     "答案字母不在识别到的选项列表中，请核对。"
                 else -> null
             }
@@ -455,8 +458,11 @@ object AnswerSemantics {
         return letter.uppercase()
     }
 
+    private val ANSWER_SEPARATOR_REGEX = Regex("[,，、/;；\\s]+|和")
+    private val OPTION_LETTER_REGEX = Regex("^([A-Za-z])(?:[.、:：)）\\s].*)?$")
+
     private fun optionLetter(value: String): String? {
-        val match = Regex("^([A-Za-z])(?:[.、:：)）\\s].*)?$").matchEntire(value.trim()) ?: return null
+        val match = OPTION_LETTER_REGEX.matchEntire(value.trim()) ?: return null
         return match.groupValues[1].uppercase()
     }
 }

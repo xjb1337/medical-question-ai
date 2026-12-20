@@ -89,8 +89,15 @@ class PostImportReviewViewModelTest {
         viewModel.clearParkedDraft()
 
         assertNull(viewModel.parkedDraft.value)
-        assertFalse(File(image.path).exists())
-        assertFalse(File(requireNotNull(image.sourcePath)).exists())
+        awaitFileDeleted(File(image.path), File(requireNotNull(image.sourcePath)))
+    }
+
+    private fun awaitFileDeleted(vararg files: File) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && files.any { it.exists() }) {
+            Thread.sleep(10)
+        }
+        files.forEach { assertFalse(it.exists()) }
     }
 
     private fun awaitImageCount(viewModel: MainViewModel, expectedCount: Int) {

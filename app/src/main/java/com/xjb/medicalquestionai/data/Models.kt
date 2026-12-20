@@ -247,6 +247,10 @@ data class AnalysisResult(
     companion object {
         fun fromJson(raw: String): AnalysisResult {
             val obj = runCatching { JSONObject(raw) }.getOrElse { return AnalysisResult(rawJson = raw) }
+            return fromJsonObject(obj, raw)
+        }
+
+        internal fun fromJsonObject(obj: JSONObject, raw: String = ""): AnalysisResult {
             fun text(item: JSONObject, key: String, fallback: String = ""): String {
                 val value = item.opt(key)
                 return (value as? String)?.takeIf { it.isNotBlank() } ?: fallback
@@ -489,15 +493,19 @@ data class AppSettings(
     val modelSupportsImages: Boolean
         get() = if (isDeepSeekOfficial) {
             ModelCatalog.supportsImages(model, customModelSupportsImages)
+        } else if (serviceProfiles.isNotEmpty()) {
+            activeProfile.supportsImages
         } else {
-            activeProfile.supportsImages || customModelSupportsImages
+            customModelSupportsImages
         }
 
     val effectiveStreaming: Boolean
         get() = if (isDeepSeekOfficial && ModelCatalog.capability(model) != ModelCapability.UNKNOWN) {
             true
+        } else if (serviceProfiles.isNotEmpty()) {
+            activeProfile.supportsStreaming
         } else {
-            activeProfile.supportsStreaming || customModelStreaming
+            customModelStreaming
         }
 
     val effectiveJsonMode: Boolean

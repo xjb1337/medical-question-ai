@@ -335,7 +335,8 @@ fun CollapsibleSection(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column {
             Row(
@@ -433,7 +434,7 @@ fun rememberFileImageRequest(path: String, revision: Long = 0): ImageRequest {
     val context = LocalContext.current
     val version = remember(path, revision) {
         val file = File(path)
-        "$revision-" + runCatching { "${file.lastModified()}_${file.length()}" }.getOrDefault("0")
+        "$revision-${file.lastModified()}_${file.length()}"
     }
     return remember(context, path, version) {
         ImageRequest.Builder(context)

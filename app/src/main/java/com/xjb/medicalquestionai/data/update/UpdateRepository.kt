@@ -2,6 +2,7 @@ package com.xjb.medicalquestionai.data.update
 
 import android.content.Context
 import com.xjb.medicalquestionai.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -90,7 +91,8 @@ class UpdateRepository(
                     .header("User-Agent", "medical-question-ai-update-check")
                     .build()
                 val releaseCall = client.newCall(request)
-                coroutineContext[Job]?.invokeOnCompletion { releaseCall.cancel() }
+                val releaseCancelHandle = coroutineContext[Job]?.invokeOnCompletion { releaseCall.cancel() }
+                try {
                 releaseCall.execute().use { response ->
                     when (response.code) {
                         404 -> return@withContext UpdateCheckResult.NoRelease
@@ -118,6 +120,11 @@ class UpdateRepository(
                     }
                     UpdateCheckResult.Available(UpdateRelease(manifest, selected.apkUrl, selected.tagName))
                 }
+                } finally {
+                    releaseCancelHandle?.dispose()
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 UpdateCheckResult.Failed(e.message ?: "检查更新失败", networkFailure = e is IOException)
             }
@@ -130,15 +137,20 @@ class UpdateRepository(
             if (!parsed.isHttps || parsed.host !in TRUSTED_ASSET_HOSTS) return null
             val request = Request.Builder().url(parsed).header("User-Agent", "medical-question-ai-update-check").build()
             val call = client.newCall(request)
-            coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
-            call.execute().use { response ->
-                if (response.isRedirect) {
-                    currentUrl = response.header("Location") ?: return null
-                    return@repeat
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { response ->
+                    if (response.isRedirect) {
+                        val location = response.header("Location") ?: return null
+                        currentUrl = parsed.resolve(location)?.toString() ?: return null
+                        return@repeat
+                    }
+                    if (!response.isSuccessful) return null
+                    val body = response.body ?: return null
+                    return readBounded(body, UpdateManifestParser.MAX_METADATA_BYTES.toLong())
                 }
-                if (!response.isSuccessful) return null
-                val body = response.body ?: return null
-                return readBounded(body, UpdateManifestParser.MAX_METADATA_BYTES.toLong())
+            } finally {
+                cancelHandle?.dispose()
             }
         }
         return null
@@ -187,13 +199,15 @@ class UpdateRepository(
                 val request = Request.Builder().url(url).header("User-Agent", "medical-question-ai-update-download").build()
                 val call = client.newCall(request)
                 onCall(call)
-                coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+                val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+                try {
                 call.execute().use { response ->
                     if (response.isRedirect) {
                         val location = response.header("Location") ?: throw IllegalStateException("更新下载重定向缺少地址")
                         redirects++
                         require(redirects <= 5) { "更新下载重定向过多" }
-                        currentUrl = location
+                        currentUrl = url.resolve(location)?.toString()
+                            ?: throw IllegalStateException("更新下载重定向地址非法")
                         return@use
                     }
                     if (!response.isSuccessful) throw IllegalStateException("下载失败（HTTP ${response.code}）")
@@ -201,6 +215,7 @@ class UpdateRepository(
                     val total = body.contentLength().takeIf { it > 0 }
                     if (total != null && total > UpdateManifestParser.MAX_APK_BYTES) throw IllegalStateException("更新包超过大小上限")
                     var downloaded = 0L
+                    var lastProgressNs = 0L
                     val digest = MessageDigest.getInstance("SHA-256")
                     body.byteStream().use { input ->
                         partFile.outputStream().buffered().use { output ->
@@ -213,7 +228,11 @@ class UpdateRepository(
                                 digest.update(buffer, 0, read)
                                 downloaded += read
                                 if (downloaded > UpdateManifestParser.MAX_APK_BYTES) throw IllegalStateException("更新包超过大小上限")
-                                onProgress(downloaded, total)
+                                val nowNs = System.nanoTime()
+                                if (nowNs - lastProgressNs >= 100_000_000L || (total != null && downloaded >= total)) {
+                                    lastProgressNs = nowNs
+                                    onProgress(downloaded, total)
+                                }
                             }
                         }
                     }
@@ -225,6 +244,9 @@ class UpdateRepository(
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) throw IllegalStateException("更新包保存失败")
                     completedFile = finalFile
+                }
+                } finally {
+                    cancelHandle?.dispose()
                 }
             }
             completedFile!!

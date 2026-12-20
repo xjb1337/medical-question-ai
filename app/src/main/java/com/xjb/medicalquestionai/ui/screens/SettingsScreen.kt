@@ -61,7 +61,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,15 +102,15 @@ fun SettingsScreen(
     viewModel: MainViewModel,
     updateViewModel: UpdateViewModel
 ) {
-    val settings by viewModel.settings.collectAsState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val hasStoredQuestions by viewModel.hasStoredQuestions.collectAsStateWithLifecycle()
     val clearingHistory by viewModel.isClearingHistory.collectAsStateWithLifecycle()
     val isCheckingConnection by viewModel.isCheckingConnection.collectAsStateWithLifecycle()
     val isVerifyingModel by viewModel.isVerifyingModel.collectAsStateWithLifecycle()
     val isTesting = isCheckingConnection || isVerifyingModel
-    val isAnalyzing by viewModel.isAnalyzing.collectAsState()
-    val followUpSendingIds by viewModel.followUpSendingIds.collectAsState()
-    val notice by viewModel.draftNotice.collectAsState()
+    val isAnalyzing by viewModel.isAnalyzing.collectAsStateWithLifecycle()
+    val followUpSendingIds by viewModel.followUpSendingIds.collectAsStateWithLifecycle()
+    val notice by viewModel.draftNotice.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -735,16 +734,16 @@ private fun ServiceProfileRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onEdit, enabled = enabled, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Outlined.Edit, contentDescription = "编辑服务", modifier = Modifier.size(18.dp))
+            IconButton(onClick = onEdit, enabled = enabled, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Edit, contentDescription = "编辑服务", modifier = Modifier.size(20.dp))
             }
             if (canDelete) {
-                IconButton(onClick = onDelete, enabled = enabled, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDelete, enabled = enabled, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Outlined.DeleteOutline,
                         contentDescription = "删除服务",
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

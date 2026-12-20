@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -37,13 +38,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.medicalquestionai.ui.openTopLevel
 import com.xjb.medicalquestionai.ui.openDetail
@@ -75,19 +79,28 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val HISTORY_TYPE_FILTERS = listOf(
+    "single" to "单选",
+    "multiple" to "多选",
+    "fill" to "填空",
+    "short" to "简答"
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     viewModel: MainViewModel,
     navController: NavController
 ) {
     val history by viewModel.history.collectAsStateWithLifecycle()
-    val query by viewModel.historyQuery.collectAsState()
+    val query by viewModel.historyQuery.collectAsStateWithLifecycle()
     val clearingHistory by viewModel.isClearingHistory.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
-    val notice by viewModel.draftNotice.collectAsState()
+    val notice by viewModel.draftNotice.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var onlyNeedsAttention by rememberSaveable { mutableStateOf(false) }
+    var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var deleteQuestionId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<List<String>?>(null) }
@@ -100,10 +113,13 @@ fun HistoryScreen(
                 it.isAnswerStale
         }
     }
-    val visibleHistory = when {
+    val baseHistory = when {
         onlyFavorites -> favoriteMatches
         onlyNeedsAttention -> attentionMatches
         else -> matches
+    }
+    val visibleHistory = remember(baseHistory, typeFilter) {
+        if (typeFilter == null) baseHistory else baseHistory.filter { it.questionType == typeFilter }
     }
     val total = history?.total ?: 0
     val searching = query.isNotBlank()
@@ -169,36 +185,49 @@ fun HistoryScreen(
                 }
             )
             if (total > 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 2.dp),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = !onlyFavorites && !onlyNeedsAttention,
-                        onClick = {
-                            onlyFavorites = false
-                            onlyNeedsAttention = false
-                        },
-                        label = { Text("全部 (${matches.size})") }
-                    )
-                    FilterChip(
-                        selected = onlyFavorites,
-                        onClick = {
-                            onlyFavorites = true
-                            onlyNeedsAttention = false
-                        },
-                        label = { Text("仅收藏 (${favoriteMatches.size})") }
-                    )
-                    if (attentionMatches.isNotEmpty() || onlyNeedsAttention) {
+                    item(key = "filter-all") {
                         FilterChip(
-                            selected = onlyNeedsAttention,
+                            selected = !onlyFavorites && !onlyNeedsAttention && typeFilter == null,
                             onClick = {
-                                onlyNeedsAttention = true
                                 onlyFavorites = false
+                                onlyNeedsAttention = false
+                                typeFilter = null
                             },
-                            label = { Text("待核对 (${attentionMatches.size})") }
+                            label = { Text("全部 (${matches.size})") }
+                        )
+                    }
+                    item(key = "filter-fav") {
+                        FilterChip(
+                            selected = onlyFavorites,
+                            onClick = {
+                                onlyFavorites = !onlyFavorites
+                                onlyNeedsAttention = false
+                            },
+                            label = { Text("仅收藏 (${favoriteMatches.size})") }
+                        )
+                    }
+                    if (attentionMatches.isNotEmpty() || onlyNeedsAttention) {
+                        item(key = "filter-attention") {
+                            FilterChip(
+                                selected = onlyNeedsAttention,
+                                onClick = {
+                                    onlyNeedsAttention = !onlyNeedsAttention
+                                    onlyFavorites = false
+                                },
+                                label = { Text("待核对 (${attentionMatches.size})") }
+                            )
+                        }
+                    }
+                    items(HISTORY_TYPE_FILTERS, key = { it.first }) { (typeKey, label) ->
+                        FilterChip(
+                            selected = typeFilter == typeKey,
+                            onClick = { typeFilter = if (typeFilter == typeKey) null else typeKey },
+                            label = { Text(label) }
                         )
                     }
                 }
@@ -248,17 +277,46 @@ fun HistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(visibleHistory, key = { it.id }, contentType = { "question" }) { question ->
-                        HistoryCard(
-                            question = question,
-                            onViewImages = { viewingImages = question.imagePaths },
-                            onClick = {
-                                focusManager.clearFocus()
-                                navController.openDetail("result/${question.id}")
-                            },
-                            onToggleFavorite = { viewModel.toggleFavorite(question.id) },
-                            onDelete = { deleteQuestionId = question.id },
-                            actionsEnabled = !clearingHistory
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart && !clearingHistory) {
+                                    deleteQuestionId = question.id
+                                }
+                                false
+                            }
                         )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = false,
+                            backgroundContent = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(MaterialTheme.shapes.large)
+                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "左滑删除",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        ) {
+                            HistoryCard(
+                                question = question,
+                                onViewImages = { viewingImages = question.imagePaths },
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    navController.openDetail("result/${question.id}")
+                                },
+                                onToggleFavorite = { viewModel.toggleFavorite(question.id) },
+                                onDelete = { deleteQuestionId = question.id },
+                                actionsEnabled = !clearingHistory
+                            )
+                        }
                     }
                 }
             }

@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -18,12 +19,16 @@ import com.xjb.medicalquestionai.MedicalQuestionApplication
 import androidx.sqlite.db.SupportSQLiteDatabase
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@Entity(tableName = "questions")
+@Entity(
+    tableName = "questions",
+    indices = [Index(value = ["isEphemeral", "createdAt"])]
+)
 data class QuestionEntity(
     @PrimaryKey val id: String,
     val createdAt: Long,
@@ -64,7 +69,10 @@ data class QuestionAnalysisUpdate(
     val answerRevision: Long
 )
 
-@Entity(tableName = "follow_ups")
+@Entity(
+    tableName = "follow_ups",
+    indices = [Index(value = ["questionId", "answerRevision", "createdAt"])]
+)
 data class FollowUpEntity(
     @PrimaryKey val id: String,
     val questionId: String,
@@ -183,7 +191,7 @@ interface FollowUpDao {
 
 @Database(
     entities = [QuestionEntity::class, FollowUpEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -254,6 +262,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_questions_isEphemeral_createdAt` ON `questions` (`isEphemeral`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_follow_ups_questionId_answerRevision_createdAt` ON `follow_ups` (`questionId`, `answerRevision`, `createdAt`)")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             (context.applicationContext as MedicalQuestionApplication).database
 
@@ -265,7 +280,7 @@ abstract class AppDatabase : RoomDatabase() {
             )
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
                 )
                 .build()
     }
@@ -335,10 +350,10 @@ class QuestionRepository(private val dao: QuestionDao) {
     suspend fun clearAll() = dao.deleteAll()
 
     private fun Flow<List<QuestionEntity>>.mapEntities(): Flow<List<Question>> =
-        map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
+        distinctUntilChanged().map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
 
     private fun Flow<QuestionEntity?>.mapEntity(): Flow<Question?> =
-        map { it?.toDomain() }.flowOn(Dispatchers.Default)
+        distinctUntilChanged().map { it?.toDomain() }.flowOn(Dispatchers.Default)
 }
 
 class FollowUpRepository(private val dao: FollowUpDao) {

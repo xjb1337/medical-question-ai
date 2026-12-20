@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -58,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -129,13 +131,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isClearingHistory = MutableStateFlow(false)
     val isClearingHistory: StateFlow<Boolean> = _isClearingHistory.asStateFlow()
-    private val deletingQuestionIds = mutableSetOf<String>()
+    private val deletingQuestionIds = ConcurrentHashMap.newKeySet<String>()
 
     private val _followUpStreams = MutableStateFlow<Map<String, FollowUpStreamState>>(emptyMap())
     val followUpStreams: StateFlow<Map<String, FollowUpStreamState>> = _followUpStreams.asStateFlow()
 
-    private val followUpJobs = mutableMapOf<String, Job>()
-    private val followUpRequestIds = mutableMapOf<String, String>()
+    private val followUpJobs = ConcurrentHashMap<String, Job>()
+    private val followUpRequestIds = ConcurrentHashMap<String, String>()
     private val nextQuestionPreparing = AtomicBoolean(false)
 
     val followUpSendingIds: StateFlow<Set<String>> = _followUpStreams
@@ -164,9 +166,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val imageEditsInFlightIds: StateFlow<Set<String>> = _imageEditsInFlight.asStateFlow()
 
     private fun tryBeginImageEdit(id: String): Boolean {
-        if (id in _imageEditsInFlight.value) return false
-        _imageEditsInFlight.update { it + id }
-        return true
+        val previous = _imageEditsInFlight.getAndUpdate { if (id in it) it else it + id }
+        return id !in previous
     }
 
     private fun finishImageEdit(id: String) {
@@ -176,7 +177,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // 进程被杀后，数据库里遗留的 analyzing/receiving/validating 不能继续显示为“正在解析”。
         viewModelScope.launch {
-            runCatching { repository.markInterrupted() }
+            try {
+                repository.markInterrupted()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("MainViewModel", "markInterrupted failed", e)
+            }
         }
     }
 
@@ -302,7 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val paths = _parkedDraft.value?.images?.map { it.path }.orEmpty()
         _parkedDraft.value = null
         if (paths.isNotEmpty()) {
-            imageStore.deleteAll(paths)
+            viewModelScope.launch(Dispatchers.IO) { imageStore.deleteAll(paths) }
         }
     }
 
@@ -325,29 +332,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sessionId = _draft.value.sessionId
         _isImporting.value = true
         viewModelScope.launch {
-            var failed = 0
-            val imported = mutableListOf<DraftImage>()
-            for (uri in uris.take(remaining)) {
-                try {
-                    imported += imageStore.importImage(uri)
-                } catch (e: Exception) {
-                    failed++
+            try {
+                var failed = 0
+                val imported = mutableListOf<DraftImage>()
+                for (uri in uris.take(remaining)) {
+                    try {
+                        imported += imageStore.importImage(uri)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
                 }
-            }
-            if (_draft.value.sessionId != sessionId) {
-                imported.forEach { imageStore.delete(it.path) }
+                if (_draft.value.sessionId != sessionId) {
+                    withContext(Dispatchers.IO) { imported.forEach { imageStore.delete(it.path) } }
+                    return@launch
+                }
+                _draft.value = _draft.value.copy(
+                    images = _draft.value.images + imported,
+                    imageSource = if (imported.isNotEmpty()) (_draft.value.imageSource ?: "gallery") else _draft.value.imageSource
+                )
+                if (uris.size > remaining) {
+                    _draftNotice.value = "最多添加 ${ImageStore.MAX_IMAGES} 张图片，已忽略多余图片"
+                } else if (failed > 0) {
+                    _draftNotice.value = "$failed 张图片读取失败，请换一张或重新拍摄"
+                }
+            } finally {
                 _isImporting.value = false
-                return@launch
-            }
-            _draft.value = _draft.value.copy(
-                images = _draft.value.images + imported,
-                imageSource = if (imported.isNotEmpty()) (_draft.value.imageSource ?: "gallery") else _draft.value.imageSource
-            )
-            _isImporting.value = false
-            if (uris.size > remaining) {
-                _draftNotice.value = "最多添加 ${ImageStore.MAX_IMAGES} 张图片，已忽略多余图片"
-            } else if (failed > 0) {
-                _draftNotice.value = "$failed 张图片读取失败，请换一张或重新拍摄"
             }
         }
     }
@@ -371,32 +382,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onComplete: () -> Unit
     ) {
         if (!isCameraCaptureActive(captureToken)) {
-            imageStore.deleteCapture(captureFile)
+            deleteCapture(captureFile)
             return
         }
         if (_isImporting.value) {
             activeCameraTokens.remove(captureToken)
-            imageStore.deleteCapture(captureFile)
+            deleteCapture(captureFile)
             return
         }
         if (_draft.value.sessionId != sessionId) {
             activeCameraTokens.remove(captureToken)
-            imageStore.deleteCapture(captureFile)
+            deleteCapture(captureFile)
             _draftNotice.value = "这份拍摄结果属于已离开的草稿，已丢弃"
             return
         }
         if (_draft.value.images.size >= ImageStore.MAX_IMAGES) {
             activeCameraTokens.remove(captureToken)
-            imageStore.deleteCapture(captureFile)
+            deleteCapture(captureFile)
             _draftNotice.value = "最多添加 ${ImageStore.MAX_IMAGES} 张图片"
             return
         }
         _isImporting.value = true
         viewModelScope.launch {
+            var completed = false
             try {
                 val image = imageStore.importImage(uri)
                 if (!isCameraCaptureActive(captureToken) || _draft.value.sessionId != sessionId) {
-                    imageStore.delete(image.path)
+                    withContext(Dispatchers.IO) { imageStore.delete(image.path) }
                     if (_draft.value.sessionId != sessionId) {
                         _draftNotice.value = "这份拍摄结果属于已离开的草稿，已丢弃"
                     }
@@ -407,20 +419,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     imageSource = "camera"
                 )
                 activeCameraTokens.remove(captureToken)
-                onComplete()
+                completed = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _draftNotice.value = "照片读取失败：${e.message ?: "请重新拍摄"}"
             } finally {
                 activeCameraTokens.remove(captureToken)
-                imageStore.deleteCapture(captureFile)
+                withContext(NonCancellable + Dispatchers.IO) { imageStore.deleteCapture(captureFile) }
                 _isImporting.value = false
             }
+            // onComplete 中的“拍完直接解析”会立即调用 startAnalysis，需在导入标记释放之后执行。
+            if (completed) onComplete()
         }
     }
 
     fun createCaptureTarget(): CaptureTarget = imageStore.createCaptureTarget()
 
-    fun deleteCapture(file: java.io.File) = imageStore.deleteCapture(file)
+    fun deleteCapture(file: java.io.File) {
+        viewModelScope.launch(Dispatchers.IO) { imageStore.deleteCapture(file) }
+    }
 
     /** Keeps every reviewed image and closes the optional crop prompt. */
     fun useOriginalPendingImageReview() {
@@ -509,6 +527,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it
                     }
                 })
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _draftNotice.value = "旋转失败：${e.message ?: "请重试"}"
             } finally {
@@ -652,16 +672,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _analysisElapsedMs.value = 0L
         analysisJob = viewModelScope.launch {
             try {
-                repository.insert(question)
-            } catch (e: Exception) {
-                _analysisError.value = "无法创建解析任务：${e.message ?: "请重试"}"
-                _isAnalyzing.value = false
-                return@launch
+                try {
+                    repository.insert(question)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _analysisError.value = "无法创建解析任务：${e.message ?: "请重试"}"
+                    return@launch
+                }
+                _draft.value = QuestionDraft(sessionId = UUID.randomUUID().toString())
+                _pendingImageReview.value = null
+                onNavigate(questionId)
+                runAnalysis(question, mode, profile = activeProfile, clickedAt = clickedAt)
+            } finally {
+                if (activeRequestId == null) {
+                    _isAnalyzing.value = false
+                    _isCancelling.value = false
+                    pendingStopReason = null
+                    cancelRequested = false
+                }
             }
-            _draft.value = QuestionDraft(sessionId = UUID.randomUUID().toString())
-            _pendingImageReview.value = null
-            onNavigate(questionId)
-            runAnalysis(question, mode, profile = activeProfile, clickedAt = clickedAt)
         }
     }
 
@@ -713,6 +743,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         var lastCheckpointAt = 0L
         var latestCheckpoint = current.checkpoint
+        val reasoningBuffer = StringBuilder()
+        var lastReasoningEmitAt = 0L
 
         // B0 埋点：只写 ID、耗时和用量，不写题干、答案、图片或密钥。
         fun logMetrics(
@@ -875,16 +907,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             checkpointAt - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS
                         ) {
                             lastCheckpointAt = checkpointAt
-                            runCatching {
-                                repository.updateCheckpoint(question.id, checkpoint.toJson())
+                            try {
+                                val json = withContext(Dispatchers.Default) { checkpoint.toJson() }
+                                repository.updateCheckpoint(question.id, json)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("MainViewModel", "updateCheckpoint failed", e)
                             }
                         }
                     }
                     is com.xjb.medicalquestionai.data.AnalysisEvent.Reasoning -> {
-                        _analysisTask.update { current ->
-                            current?.copy(
-                                reasoningPreview = (current.reasoningPreview + event.text).takeLast(MAX_REASONING_PREVIEW)
-                            )
+                        reasoningBuffer.append(event.text)
+                        if (reasoningBuffer.length > MAX_REASONING_PREVIEW * 2) {
+                            reasoningBuffer.delete(0, reasoningBuffer.length - MAX_REASONING_PREVIEW)
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastReasoningEmitAt >= STREAM_UI_THROTTLE_MS) {
+                            lastReasoningEmitAt = now
+                            val tail = if (reasoningBuffer.length > MAX_REASONING_PREVIEW) {
+                                reasoningBuffer.substring(reasoningBuffer.length - MAX_REASONING_PREVIEW)
+                            } else {
+                                reasoningBuffer.toString()
+                            }
+                            _analysisTask.update { current -> current?.copy(reasoningPreview = tail) }
                         }
                     }
                     is com.xjb.medicalquestionai.data.AnalysisEvent.Completed -> {
@@ -989,7 +1035,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             current = savedQuestion
                             // 新答案不再对应旧的追问上下文，避免追问引用修改前的答案。
                             if (previous != null) {
-                                runCatching { followUpRepository.deleteForQuestion(current.id) }
+                                try {
+                                    followUpRepository.deleteForQuestion(current.id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Log.w("MainViewModel", "deleteForQuestion failed", e)
+                                }
                             }
                             _analysisElapsedMs.value = current.durationMs
                             if (savedQuestion.result?.metrics?.saveStatus == "failed") {
@@ -1373,6 +1425,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var sawDone = false
             var finishReason: String? = null
             var answerRevision = 0L
+            var lastFollowUpEmitAt = 0L
             try {
                 val question = repository.getById(questionId)
                     ?: throw ApiException("题目不存在或已被删除")
@@ -1414,17 +1467,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     when (event) {
                         is ChatStreamEvent.ContentDelta -> {
                             content.append(event.text)
-                            _followUpStreams.update {
-                                it[questionId]?.copy(content = content.toString())?.let { stream ->
-                                    it + (questionId to stream)
-                                } ?: it
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastFollowUpEmitAt >= STREAM_UI_THROTTLE_MS) {
+                                lastFollowUpEmitAt = now
+                                val snapshot = content.toString()
+                                _followUpStreams.update {
+                                    it[questionId]?.copy(content = snapshot)?.let { stream ->
+                                        it + (questionId to stream)
+                                    } ?: it
+                                }
                             }
                         }
                         is ChatStreamEvent.ReasoningDelta -> {
                             reasoning.append(event.text)
-                            _followUpStreams.update {
-                                it[questionId]?.copy(reasoningPreview = reasoning.toString().takeLast(MAX_REASONING_PREVIEW))
-                                    ?.let { stream -> it + (questionId to stream) } ?: it
+                            if (reasoning.length > MAX_REASONING_PREVIEW * 2) {
+                                reasoning.delete(0, reasoning.length - MAX_REASONING_PREVIEW)
+                            }
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastFollowUpEmitAt >= STREAM_UI_THROTTLE_MS) {
+                                lastFollowUpEmitAt = now
+                                val tail = if (reasoning.length > MAX_REASONING_PREVIEW) {
+                                    reasoning.substring(reasoning.length - MAX_REASONING_PREVIEW)
+                                } else {
+                                    reasoning.toString()
+                                }
+                                _followUpStreams.update {
+                                    it[questionId]?.copy(reasoningPreview = tail)
+                                        ?.let { stream -> it + (questionId to stream) } ?: it
+                                }
                             }
                         }
                         is ChatStreamEvent.UsageUpdate -> usage = event.usage
@@ -1476,7 +1546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 val message = e.message ?: "追问失败，请稍后重试"
-                runCatching {
+                try {
                     followUpRepository.insert(
                         FollowUp(
                             id = UUID.randomUUID().toString(),
@@ -1488,21 +1558,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             answerRevision = answerRevision
                         )
                     )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (dbErr: Exception) {
+                    Log.w("MainViewModel", "insert failed follow-up error", dbErr)
                 }
                 _followUpError.value = message
             } finally {
                 _followUpStreams.update { it - questionId }
-                if (followUpRequestIds[questionId] == followUpRequestId) {
-                    followUpRequestIds.remove(questionId)
-                }
+                followUpRequestIds.remove(questionId, followUpRequestId)
             }
         }
         followUpJobs[questionId] = job
         job.invokeOnCompletion {
-            followUpJobs.remove(questionId)
-            if (followUpRequestIds[questionId] == followUpRequestId) {
-                followUpRequestIds.remove(questionId)
-            }
+            followUpJobs.remove(questionId, job)
+            followUpRequestIds.remove(questionId, followUpRequestId)
         }
     }
 
@@ -1785,6 +1855,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val MAX_REASONING_PREVIEW = 4000
+        private const val STREAM_UI_THROTTLE_MS = 60L
         private const val CHECKPOINT_INTERVAL_MS = 500L
         private const val HISTORY_STOP_TIMEOUT_MS = 5_000L
         private const val STOP_TIMEOUT_MS = 4_000L

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ZoomIn
@@ -23,10 +25,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -50,7 +55,12 @@ import kotlin.math.roundToInt
 @Composable
 fun QuestionImageViewer(paths: List<String>, initialIndex: Int = 0, onDismiss: () -> Unit) {
     if (paths.isEmpty()) return
-    var index by remember(paths, initialIndex) { mutableStateOf(initialIndex.coerceIn(paths.indices)) }
+    val safeInitial = initialIndex.coerceIn(paths.indices)
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { paths.size })
+    val scope = rememberCoroutineScope()
+    var pageZoomed by remember { mutableStateOf(false) }
+    val index = pagerState.currentPage
+    LaunchedEffect(pagerState.currentPage) { pageZoomed = false }
     FullScreenImageDialog(onDismiss = onDismiss, containerColor = Color(0xFF10151B)) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -63,15 +73,36 @@ fun QuestionImageViewer(paths: List<String>, initialIndex: Int = 0, onDismiss: (
                     Icon(Icons.Outlined.Close, contentDescription = "关闭图片查看", tint = Color.White)
                 }
             }
-            Text("双指缩放 · 拖动查看 · 双击放大", color = Color.LightGray,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
-            key(paths[index], index) {
-                ZoomableQuestionImage(paths[index], Modifier.weight(1f))
+            Text(
+                if (paths.size > 1) "左右滑动切换 · 双指缩放 · 双击放大" else "双指缩放 · 拖动查看 · 双击放大",
+                color = Color.LightGray,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp)
+            )
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !pageZoomed,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) { page ->
+                key(paths[page], page) {
+                    ZoomableQuestionImage(
+                        path = paths[page],
+                        modifier = Modifier.fillMaxSize(),
+                        onZoomChanged = { zoomed ->
+                            if (page == pagerState.currentPage) pageZoomed = zoomed
+                        }
+                    )
+                }
             }
             if (paths.size > 1) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    IconButton(onClick = { index-- }, enabled = index > 0) { Icon(Icons.Outlined.ChevronLeft, "上一张", tint = if (index > 0) Color.White else Color.Gray) }
-                    IconButton(onClick = { index++ }, enabled = index < paths.lastIndex) { Icon(Icons.Outlined.ChevronRight, "下一张", tint = if (index < paths.lastIndex) Color.White else Color.Gray) }
+                    IconButton(
+                        onClick = { scope.launch { pagerState.animateScrollToPage((index - 1).coerceAtLeast(0)) } },
+                        enabled = index > 0
+                    ) { Icon(Icons.Outlined.ChevronLeft, "上一张", tint = if (index > 0) Color.White else Color.Gray) }
+                    IconButton(
+                        onClick = { scope.launch { pagerState.animateScrollToPage((index + 1).coerceAtMost(paths.lastIndex)) } },
+                        enabled = index < paths.lastIndex
+                    ) { Icon(Icons.Outlined.ChevronRight, "下一张", tint = if (index < paths.lastIndex) Color.White else Color.Gray) }
                 }
             }
         }
@@ -79,7 +110,11 @@ fun QuestionImageViewer(paths: List<String>, initialIndex: Int = 0, onDismiss: (
 }
 
 @Composable
-private fun ZoomableQuestionImage(path: String, modifier: Modifier) {
+private fun ZoomableQuestionImage(
+    path: String,
+    modifier: Modifier,
+    onZoomChanged: (Boolean) -> Unit = {}
+) {
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
@@ -91,10 +126,12 @@ private fun ZoomableQuestionImage(path: String, modifier: Modifier) {
     fun setZoom(value: Float) {
         scale = value.coerceIn(1f, 6f)
         offset = bound(offset, scale)
+        onZoomChanged(scale > 1.01f)
     }
     val transform = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
         offset = bound(offset + pan, scale)
+        onZoomChanged(scale > 1.01f)
     }
     val context = LocalContext.current
     val request = remember(path, context) {
@@ -108,6 +145,7 @@ private fun ZoomableQuestionImage(path: String, modifier: Modifier) {
                     detectTapGestures(onDoubleTap = {
                         offset = Offset.Zero
                         scale = if (scale > 1f) 1f else 3f
+                        onZoomChanged(scale > 1.01f)
                     })
                 },
             contentAlignment = Alignment.Center
@@ -131,7 +169,7 @@ private fun ZoomableQuestionImage(path: String, modifier: Modifier) {
             IconButton(onClick = { setZoom(scale / 1.5f) }, enabled = scale > 1f) { Icon(Icons.Outlined.ZoomOut, "缩小", tint = if (scale > 1f) Color.White else Color.Gray) }
             Text("${(scale * 100).roundToInt()}%", color = Color.White)
             IconButton(onClick = { setZoom(scale * 1.5f) }, enabled = scale < 6f) { Icon(Icons.Outlined.ZoomIn, "放大", tint = if (scale < 6f) Color.White else Color.Gray) }
-            IconButton(onClick = { scale = 1f; offset = Offset.Zero }) { Icon(Icons.Outlined.RestartAlt, "还原", tint = Color.White) }
+            IconButton(onClick = { scale = 1f; offset = Offset.Zero; onZoomChanged(false) }) { Icon(Icons.Outlined.RestartAlt, "还原", tint = Color.White) }
         }
     }
 }

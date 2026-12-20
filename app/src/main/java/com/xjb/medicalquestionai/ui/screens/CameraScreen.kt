@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.view.Surface as AndroidSurface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -18,6 +19,8 @@ import androidx.camera.core.Preview
 import androidx.camera.core.UseCase
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -58,7 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,13 +71,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -107,9 +114,24 @@ fun CameraScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isImporting by viewModel.isImporting.collectAsState()
-    val draft by viewModel.draft.collectAsState()
-    val notice by viewModel.draftNotice.collectAsState()
+    val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val notice by viewModel.draftNotice.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val haptic = LocalHapticFeedback.current
+    var autoAnalyze by rememberSaveable { mutableStateOf(draft.images.isEmpty()) }
+    var shutterFlash by remember { mutableStateOf(false) }
+    val flashAlpha by animateFloatAsState(
+        targetValue = if (shutterFlash) 0.65f else 0f,
+        animationSpec = tween(durationMillis = if (shutterFlash) 50 else 140),
+        label = "shutter_flash"
+    )
+    LaunchedEffect(shutterFlash) {
+        if (shutterFlash) {
+            delay(60)
+            shutterFlash = false
+        }
+    }
     val effectiveSessionId = sessionId.ifBlank { draft.sessionId }
     val snackbarHostState = remember { SnackbarHostState() }
     val previewView = remember {
@@ -214,6 +236,7 @@ fun CameraScreen(
                 }
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setTargetRotation(previewView.display?.rotation ?: AndroidSurface.ROTATION_0)
                     .build()
                 val boundCamera = provider.bindToLifecycle(
                     lifecycleOwner,
@@ -235,6 +258,7 @@ fun CameraScreen(
         cameraProviderFuture.addListener(listener, executor)
         onDispose {
             disposed = true
+            camera?.cameraControl?.enableTorch(false)
             boundProvider?.unbind(*boundUseCases)
             camera = null
             imageCapture = null
@@ -265,6 +289,9 @@ fun CameraScreen(
                 return
             }
         isCapturing = true
+        shutterFlash = true
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        capture.targetRotation = previewView.display?.rotation ?: AndroidSurface.ROTATION_0
         val token = viewModel.beginCameraCapture()
         captureToken = token
         val outputOptions = ImageCapture.OutputFileOptions.Builder(target.file).build()
@@ -274,9 +301,18 @@ fun CameraScreen(
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     viewModel.addCameraImage(target.uri, target.file, effectiveSessionId, token) {
-                        navController.navigate("home") {
-                            popUpTo("home") { inclusive = false }
-                            launchSingleTop = true
+                        if (autoAnalyze && settings.apiKeyConfigured && settings.modelSupportsImages) {
+                            viewModel.startAnalysis { questionId ->
+                                navController.navigate("result/$questionId") {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        } else {
+                            navController.navigate("home") {
+                                popUpTo("home") { inclusive = false }
+                                launchSingleTop = true
+                            }
                         }
                     }
                     isCapturing = false
@@ -329,6 +365,7 @@ fun CameraScreen(
                         detectTapGestures { offset ->
                             val cam = camera ?: return@detectTapGestures
                             focusTapOffset = offset
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
                             val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
                                 .setAutoCancelDuration(3, TimeUnit.SECONDS)
@@ -374,6 +411,13 @@ fun CameraScreen(
                     }
                     focusTapOffset?.let { tap ->
                         val boxHalfPx = with(LocalDensity.current) { 28.dp.toPx() }
+                        var reticleSettled by remember(tap) { mutableStateOf(false) }
+                        LaunchedEffect(tap) { reticleSettled = true }
+                        val reticleScale by animateFloatAsState(
+                            targetValue = if (reticleSettled) 1f else 1.28f,
+                            animationSpec = tween(180),
+                            label = "af_scale"
+                        )
                         Box(
                             modifier = Modifier
                                 .offset {
@@ -383,7 +427,16 @@ fun CameraScreen(
                                     )
                                 }
                                 .size(56.dp)
+                                .scale(reticleScale)
                                 .border(2.dp, Color.White, RoundedCornerShape(12.dp))
+                        )
+                    }
+                    if (flashAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .alpha(flashAlpha)
+                                .background(Color.White)
                         )
                     }
                 }
@@ -496,6 +549,23 @@ fun CameraScreen(
                             )
                         }
                     }
+                }
+                Surface(
+                    onClick = { autoAnalyze = !autoAnalyze },
+                    shape = RoundedCornerShape(50),
+                    color = if (autoAnalyze) MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                    else Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        if (autoAnalyze) "⚡ 拍完直接解析" else "拍完返回裁剪",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
                 }
                 Surface(
                     shape = RoundedCornerShape(50),

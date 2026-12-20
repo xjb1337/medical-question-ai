@@ -1,8 +1,18 @@
 package com.xjb.medicalquestionai.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Settings
@@ -16,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,13 +58,14 @@ import com.xjb.medicalquestionai.ui.screens.SettingsScreen
 private data class BottomDestination(
     val route: String,
     val label: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val selectedIcon: androidx.compose.ui.graphics.vector.ImageVector
 )
 
 private val bottomDestinations = listOf(
-    BottomDestination("home", "拍题", Icons.Outlined.CameraAlt),
-    BottomDestination("history", "题库", Icons.Outlined.History),
-    BottomDestination("settings", "设置", Icons.Outlined.Settings)
+    BottomDestination("home", "拍题", Icons.Outlined.CameraAlt, Icons.Filled.CameraAlt),
+    BottomDestination("history", "题库", Icons.Outlined.History, Icons.Filled.History),
+    BottomDestination("settings", "设置", Icons.Outlined.Settings, Icons.Filled.Settings)
 )
 
 @Composable
@@ -66,9 +77,9 @@ fun MedicalQuestionApp(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute == "home" || currentRoute == "history" || currentRoute == "settings"
-    val updateState by updateViewModel.state.collectAsState()
-    val isAnalyzing by viewModel.isAnalyzing.collectAsState()
-    val followUpSendingIds by viewModel.followUpSendingIds.collectAsState()
+    val updateState by updateViewModel.state.collectAsStateWithLifecycle()
+    val isAnalyzing by viewModel.isAnalyzing.collectAsStateWithLifecycle()
+    val followUpSendingIds by viewModel.followUpSendingIds.collectAsStateWithLifecycle()
     val hasActiveWork = isAnalyzing || followUpSendingIds.isNotEmpty()
     val lifecycleOwner = LocalLifecycleOwner.current
     var appResumed by remember(lifecycleOwner) {
@@ -115,7 +126,13 @@ fun MedicalQuestionApp(
                             onClick = {
                                 navController.openTopLevel(destination.route)
                             },
-                            icon = { Icon(destination.icon, contentDescription = null) },
+                            icon = {
+                                val selected = currentRoute == destination.route
+                                Icon(
+                                    if (selected) destination.selectedIcon else destination.icon,
+                                    contentDescription = null
+                                )
+                            },
                             label = { Text(destination.label) }
                         )
                     }
@@ -126,7 +143,9 @@ fun MedicalQuestionApp(
         NavHost(
             navController = navController,
             startDestination = "home",
-            modifier = Modifier.padding(padding)
+            modifier = Modifier.padding(padding),
+            enterTransition = { fadeIn(animationSpec = tween(180)) },
+            exitTransition = { fadeOut(animationSpec = tween(140)) }
         ) {
             composable("home") {
                 NewQuestionScreen(viewModel = viewModel, navController = navController)
@@ -142,7 +161,9 @@ fun MedicalQuestionApp(
                         type = NavType.StringType
                         defaultValue = ""
                     }
-                )
+                ),
+                enterTransition = { slideInVertically(tween(220)) { it / 4 } + fadeIn(tween(180)) },
+                exitTransition = { slideOutVertically(tween(180)) { it / 4 } + fadeOut(tween(140)) }
             ) { entry ->
                 CameraScreen(
                     viewModel = viewModel,
@@ -162,7 +183,9 @@ fun MedicalQuestionApp(
             }
             composable(
                 route = "result/{questionId}",
-                arguments = listOf(navArgument("questionId") { type = NavType.StringType })
+                arguments = listOf(navArgument("questionId") { type = NavType.StringType }),
+                enterTransition = { slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(180)) },
+                popExitTransition = { slideOutHorizontally(tween(180)) { it / 5 } + fadeOut(tween(140)) }
             ) { entry ->
                 ResultScreen(
                     viewModel = viewModel,

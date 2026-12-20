@@ -329,14 +329,14 @@ object ProviderCatalog {
         ) {
             return false
         }
+        val bare = bareModelId(raw)
+        if (OPENAI_VISION_REASONING_REGEX.containsMatchIn(bare)) return true
         val imagePatterns = listOf(
             "deepseek-flash",
             "gpt-4o",
             "gpt-4.1",
             "gpt-4.5",
             "gpt-5",
-            "o4",
-            "o3",
             "gemini",
             "claude-3",
             "claude-sonnet-4",
@@ -358,6 +358,9 @@ object ProviderCatalog {
         return if (imagePatterns.any { raw.contains(it) }) true else null
     }
 
+    private val OPENAI_VISION_REASONING_REGEX = Regex("^o[34](?:$|[-._])")
+    private val OPENAI_REASONING_PREFIX_REGEX = Regex("^(?:o[134]|gpt-5)(?:$|[-._])")
+
     private fun bareModelId(modelId: String): String =
         modelId.trim().substringAfterLast('/').lowercase()
 
@@ -369,12 +372,7 @@ object ProviderCatalog {
         val raw = modelId?.trim()?.lowercase().orEmpty()
         if (raw.isBlank()) return false
         val bare = bareModelId(raw)
-        val hasOpenAiReasoningPrefix =
-            bare.startsWith("o1") ||
-                bare.startsWith("o3") ||
-                bare.startsWith("o4") ||
-                bare.startsWith("gpt-5")
-        return hasOpenAiReasoningPrefix && !raw.contains("/")
+        return OPENAI_REASONING_PREFIX_REGEX.containsMatchIn(bare) && !raw.contains("/")
     }
 
     /**
@@ -383,10 +381,6 @@ object ProviderCatalog {
     fun rejectsTemperature(modelId: String?): Boolean {
         val raw = modelId?.trim()?.lowercase().orEmpty()
         if (raw.isBlank()) return false
-        val bare = bareModelId(raw)
-        return bare.startsWith("o1") ||
-            bare.startsWith("o3") ||
-            bare.startsWith("o4") ||
-            bare.startsWith("gpt-5")
+        return OPENAI_REASONING_PREFIX_REGEX.containsMatchIn(bareModelId(raw))
     }
 }

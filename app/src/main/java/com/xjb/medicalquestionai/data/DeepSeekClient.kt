@@ -237,31 +237,30 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
             .build()
         val call = timingClient.newCall(httpRequest)
         val closed = AtomicBoolean(false)
-        val startedAt = System.currentTimeMillis()
-        val firstEventAt = AtomicLong(0L)
-        val lastProgressAt = AtomicLong(startedAt)
+        val startedAtNs = System.nanoTime()
+        val firstEventAtNs = AtomicLong(0L)
+        val lastProgressAtNs = AtomicLong(startedAtNs)
 
         fun observe(events: List<ChatStreamEvent>) {
             if (events.isEmpty()) return
-            val now = System.currentTimeMillis()
-            firstEventAt.compareAndSet(0L, now)
+            val nowNs = System.nanoTime()
+            firstEventAtNs.compareAndSet(0L, nowNs)
             if (events.any { it is ChatStreamEvent.ContentDelta || it is ChatStreamEvent.ReasoningDelta }) {
-                lastProgressAt.set(now)
+                lastProgressAtNs.set(nowNs)
             }
         }
 
-        // 45 秒内没有任何非 keep-alive 事件，或已有事件后连续 45 秒没有正文/推理增量，
-        // 都主动取消底层请求并抛出可读错误；keep-alive 注释在 SseParser 中已被忽略。
+        // 使用单调时钟避免系统校时/时区切换导致误判超时；45 秒无事件或无有效输出则主动取消。
         val watchdog = launch {
             while (isActive) {
                 delay(1_000)
-                val now = System.currentTimeMillis()
-                if (firstEventAt.get() == 0L) {
-                    if (now - startedAt >= FIRST_EVENT_TIMEOUT_MS) {
+                val nowNs = System.nanoTime()
+                if (firstEventAtNs.get() == 0L) {
+                    if ((nowNs - startedAtNs) / 1_000_000L >= FIRST_EVENT_TIMEOUT_MS) {
                         close(ApiException("等待模型响应超时（超过 45 秒），请检查网络或稍后重试。"))
                         return@launch
                     }
-                } else if (now - lastProgressAt.get() >= NO_PROGRESS_TIMEOUT_MS) {
+                } else if ((nowNs - lastProgressAtNs.get()) / 1_000_000L >= NO_PROGRESS_TIMEOUT_MS) {
                     close(ApiException("模型输出中断（超过 45 秒没有有效内容），请重试。"))
                     return@launch
                 }
@@ -282,7 +281,7 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
                     var compatRetryRequest: ChatRequest? = null
                     response.use { resp ->
                         if (!resp.isSuccessful) {
-                            val text = resp.body?.string().orEmpty()
+                            val text = readBoundedErrorBody(resp.body)
                             if (allowCompatRetry && (resp.code == 400 || resp.code == 422)) {
                                 compatRetryRequest = downgradeRequestForCompat(request, text)
                             }
@@ -357,15 +356,15 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
                     }
 
                     val retry = compatRetryRequest
-                    if (retry != null) {
+                    if (retry != null && !closed.get()) {
                         watchdog.cancel()
                         launch {
                             try {
                                 streamInternal(retry, allowCompatRetry = false).collect { send(it) }
                                 close()
                             } catch (e: CancellationException) {
-                                close()
-                            } catch (e: Throwable) {
+                                close(e)
+                            } catch (e: Exception) {
                                 close(e)
                             }
                         }
@@ -373,7 +372,7 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
                     }
                     if (!closed.get()) close()
                 } catch (e: CancellationException) {
-                    close()
+                    close(e)
                 } catch (e: IOException) {
                     if (closed.get() || call.isCanceled()) close()
                     else close(ApiException("网络连接中断，请检查网络后重试。", raw = e.message))
@@ -686,6 +685,22 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
             completionTokens = optInt("completion_tokens", 0),
             totalTokens = optInt("total_tokens", 0)
         )
+    }
+
+    private fun readBoundedErrorBody(body: okhttp3.ResponseBody?, maxBytes: Int = 64 * 1024): String {
+        if (body == null) return ""
+        val buffer = ByteArray(4096)
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                remaining -= read
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     companion object {

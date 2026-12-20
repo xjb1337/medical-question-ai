@@ -124,6 +124,7 @@ class QuestionAnalyzer(
             var usage = Usage()
             var responseModel = ""
             var lastPreviewLength = 0
+            var lastPreviewAt = 0L
             var emittedAnswerStage = false
             var finishReason: String? = null
             var sawDone = false
@@ -172,8 +173,11 @@ class QuestionAnalyzer(
                                 emit(AnalysisEvent.Stage(2, totalStages, "正在接收答案"))
                             }
                             content.append(event.text)
-                            if (content.length - lastPreviewLength >= 48) {
+                            if (content.length - lastPreviewLength >= 48 &&
+                                (now - lastPreviewAt >= 120L || content.length - lastPreviewLength >= 256)
+                            ) {
                                 lastPreviewLength = content.length
+                                lastPreviewAt = now
                                 previewParser.feed(
                                     content.toString(),
                                     draft.questionType,

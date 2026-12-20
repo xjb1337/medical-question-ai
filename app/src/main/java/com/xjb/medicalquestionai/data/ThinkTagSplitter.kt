@@ -20,7 +20,11 @@ class ThinkTagSplitter {
         val reasoningOut = StringBuilder()
         val contentOut = StringBuilder()
 
-        fun appendToCurrent(text: String) {
+        fun appendChar(ch: Char) {
+            if (insideThink) reasoningOut.append(ch) else contentOut.append(ch)
+        }
+
+        fun appendText(text: CharSequence) {
             if (text.isEmpty()) return
             if (insideThink) reasoningOut.append(text) else contentOut.append(text)
         }
@@ -30,29 +34,29 @@ class ThinkTagSplitter {
                 pendingTag.append(ch)
                 val target = if (insideThink) CLOSE_TAG else OPEN_TAG
                 val buffered = pendingTag.toString()
-                if (buffered == target) {
+                if (buffered.equals(target, ignoreCase = true)) {
                     insideThink = !insideThink
                     pendingTag.setLength(0)
-                } else if (!target.startsWith(buffered)) {
+                } else if (!target.startsWith(buffered, ignoreCase = true)) {
                     // 不是完整标签：若是另一个 '<' 开头，先输出前面字符并保留新的 '<'。
                     val lastLt = buffered.lastIndexOf('<')
                     if (lastLt > 0) {
                         val prefix = buffered.substring(0, lastLt)
                         val tail = buffered.substring(lastLt)
-                        if (target.startsWith(tail)) {
-                            appendToCurrent(prefix)
+                        if (target.startsWith(tail, ignoreCase = true)) {
+                            appendText(prefix)
                             pendingTag.setLength(0)
                             pendingTag.append(tail)
                             continue
                         }
                     }
-                    appendToCurrent(buffered)
+                    appendText(buffered)
                     pendingTag.setLength(0)
                 }
             } else if (ch == '<') {
                 pendingTag.append(ch)
             } else {
-                appendToCurrent(ch.toString())
+                appendChar(ch)
             }
         }
         return Chunk(reasoningOut.toString(), contentOut.toString())

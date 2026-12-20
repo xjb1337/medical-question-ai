@@ -1,5 +1,11 @@
 package com.xjb.medicalquestionai.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,9 +32,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -189,18 +198,43 @@ internal fun AnalysisSkeletonCard() {
 }
 
 @Composable
+private fun rememberShimmerBrush(): Brush {
+    val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
+    val shift by transition.animateFloat(
+        initialValue = -280f,
+        targetValue = 840f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_shift"
+    )
+    val base = MaterialTheme.colorScheme.primary
+    return Brush.linearGradient(
+        colors = listOf(
+            base.copy(alpha = 0.06f),
+            base.copy(alpha = 0.17f),
+            base.copy(alpha = 0.06f)
+        ),
+        start = Offset(shift, 0f),
+        end = Offset(shift + 280f, 120f)
+    )
+}
+
+@Composable
 private fun SkeletonBar(
     modifier: Modifier = Modifier,
     fraction: Float = 1f,
     height: Dp = 14.dp,
     radius: Dp = 999.dp
 ) {
+    val shimmer = rememberShimmerBrush()
     Box(
         modifier = modifier
             .fillMaxWidth(fraction)
             .height(height)
             .clip(RoundedCornerShape(radius))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f))
+            .background(shimmer)
     )
 }
 
@@ -211,14 +245,17 @@ private fun SkeletonPill(
     modifier: Modifier = Modifier,
     container: Boolean = false
 ) {
+    val shimmer = rememberShimmerBrush()
+    val fillModifier = if (container) {
+        Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+    } else {
+        Modifier.background(shimmer)
+    }
     Box(
         modifier = modifier
             .width(width)
             .height(height)
             .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (container) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
-            )
+            .then(fillModifier)
     )
 }
