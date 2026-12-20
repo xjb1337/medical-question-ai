@@ -79,10 +79,11 @@ class PreviewJsonParser {
         selectedType: QuestionType = QuestionType.AUTO,
         imageCount: Int = 0
     ): AnalysisPreview? {
-        val fields = scanCompletedTopLevelFields(accumulatedText)
+        val strippedText = ThinkTagSplitter.stripThinkBlocks(accumulatedText)
+        val fields = scanCompletedTopLevelFieldsStripped(strippedText)
         if (fields.isEmpty()) return null
-        val rootStart = accumulatedText.indexOf('{')
-        val rootClosed = rootStart >= 0 && findCompositeEnd(accumulatedText, rootStart) >= 0
+        val rootStart = strippedText.indexOf('{')
+        val rootClosed = rootStart >= 0 && findCompositeEnd(strippedText, rootStart) >= 0
         val status = fields.stringValue("status")
         val type = fields.stringValue("question_type").ifBlank { "unknown" }
         val question = fields.stringValue("recognized_question")
@@ -154,9 +155,11 @@ class PreviewJsonParser {
      * 扫描顶层对象，返回 key -> 已完成值的原始 JSON 文本。
      * 字符串/对象/数组未闭合时停止，避免把半个值解析成错误结果。
      */
-    fun scanCompletedTopLevelFields(text: String): Map<String, String> {
+    fun scanCompletedTopLevelFields(text: String): Map<String, String> =
+        scanCompletedTopLevelFieldsStripped(ThinkTagSplitter.stripThinkBlocks(text))
+
+    private fun scanCompletedTopLevelFieldsStripped(source: String): Map<String, String> {
         val result = linkedMapOf<String, String>()
-        val source = ThinkTagSplitter.stripThinkBlocks(text)
         val start = source.indexOf('{')
         if (start < 0) return result
         var index = start + 1

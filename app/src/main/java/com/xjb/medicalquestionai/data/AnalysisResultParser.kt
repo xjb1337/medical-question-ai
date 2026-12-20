@@ -14,7 +14,7 @@ object AnalysisResultParser {
             throw ApiException("模型返回的 JSON 无法解析，请重试。", raw = raw.take(1000))
         }
         val source = obj.optJSONObject("result") ?: obj
-        val parsed = AnalysisResult.fromJson(source.toString())
+        val parsed = AnalysisResult.fromJsonObject(source, raw)
         val warnings = parsed.warnings.toMutableList()
         val warningsFieldPresent = source.has("warnings")
         val warningsRaw = source.opt("warnings")

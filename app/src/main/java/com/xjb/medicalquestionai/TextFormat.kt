@@ -11,6 +11,11 @@ fun String.isJsonNullLiteral(): Boolean = trim().equals("null", ignoreCase = tru
  * 只识别开头连续两个以上的 null 前缀，避免误伤正文里正常出现的 “null hypothesis” 等文本。
  */
 private val repeatedJsonNullPrefix = Regex("^(?:\\s*null\\s*){2,}", RegexOption.IGNORE_CASE)
+private val codeFenceStartRegex = Regex("```[a-zA-Z0-9_-]*\\s*")
+private val boldAsteriskRegex = Regex("\\*\\*(.+?)\\*\\*")
+private val boldUnderscoreRegex = Regex("__(.+?)__")
+private val headingPrefixRegex = Regex("(?m)^\\s{0,3}#{1,6}\\s+")
+private val inlineCodeRegex = Regex("`([^`]+)`")
 
 fun String.hasRepeatedJsonNullPrefix(): Boolean =
     repeatedJsonNullPrefix.containsMatchIn(this)
@@ -23,10 +28,10 @@ fun String.stripRepeatedJsonNullPrefix(): String {
 fun String.toReadablePlainText(): String {
     if (isBlank()) return this
     return this
-        .replace(Regex("```[a-zA-Z0-9_-]*\\s*"), "")
+        .replace(codeFenceStartRegex, "")
         .replace("```", "")
-        .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
-        .replace(Regex("__(.+?)__"), "$1")
-        .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
-        .replace(Regex("`([^`]+)`"), "$1")
+        .replace(boldAsteriskRegex, "$1")
+        .replace(boldUnderscoreRegex, "$1")
+        .replace(headingPrefixRegex, "")
+        .replace(inlineCodeRegex, "$1")
 }

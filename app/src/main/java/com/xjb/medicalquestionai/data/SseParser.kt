@@ -14,25 +14,31 @@ data class SseEvent(
  * 即使一个汉字的三个字节被拆到两个网络包里，也会先拼齐再解码。
  */
 class SseParser {
-    private val lineBuffer = ByteArrayOutputStream()
+    private val lineBuffer = ByteArrayOutputStream(256)
     private val dataLines = mutableListOf<String>()
     private var eventName: String? = null
     private var lastId: String? = null
 
     fun feed(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size): List<SseEvent> {
         val output = mutableListOf<SseEvent>()
-        var index = offset
+        var chunkStart = offset
         val end = offset + length
+        var index = offset
         while (index < end) {
-            val byte = bytes[index]
-            if (byte == '\n'.code.toByte()) {
+            if (bytes[index] == '\n'.code.toByte()) {
+                val segmentLen = index - chunkStart
+                if (segmentLen > 0) {
+                    appendLineBytes(bytes, chunkStart, segmentLen)
+                }
                 val line = lineBuffer.toString(Charsets.UTF_8.name())
                 lineBuffer.reset()
                 processLine(line, output)
-            } else {
-                lineBuffer.write(byte.toInt())
+                chunkStart = index + 1
             }
             index++
+        }
+        if (chunkStart < end) {
+            appendLineBytes(bytes, chunkStart, end - chunkStart)
         }
         return output
     }
@@ -46,6 +52,14 @@ class SseParser {
         }
         dispatch(output)
         return output
+    }
+
+    private fun appendLineBytes(bytes: ByteArray, offset: Int, length: Int) {
+        if (lineBuffer.size() + length > MAX_LINE_BYTES) {
+            lineBuffer.reset()
+            throw ApiException("流式响应单行超过上限，已中止解析。")
+        }
+        lineBuffer.write(bytes, offset, length)
     }
 
     private fun processLine(rawLine: String, output: MutableList<SseEvent>) {
@@ -78,5 +92,9 @@ class SseParser {
         }
         dataLines.clear()
         eventName = null
+    }
+
+    companion object {
+        private const val MAX_LINE_BYTES = 2 * 1024 * 1024
     }
 }

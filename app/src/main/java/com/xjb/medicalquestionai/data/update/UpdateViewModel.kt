@@ -1,6 +1,7 @@
 package com.xjb.medicalquestionai.data.update
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,21 +16,35 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 class UpdateViewModel internal constructor(
     application: Application,
     private val checkRelease: suspend () -> UpdateCheckResult,
     private val isOnline: () -> Boolean,
-    private val repository: UpdateRepository = UpdateRepository()
+    private val repository: UpdateRepository = UpdateRepository(),
+    private val networkMonitor: UpdateNetworkMonitor = UpdateNetworkMonitor(application)
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
-        application,
-        { UpdateRepository().checkForUpdate(BuildConfig.VERSION_CODE.toLong(), android.os.Build.VERSION.SDK_INT) },
-        UpdateNetworkMonitor(application)::isOnline
+        application = application,
+        repository = UpdateRepository(),
+        networkMonitor = UpdateNetworkMonitor(application)
     )
+
+    private constructor(
+        application: Application,
+        repository: UpdateRepository,
+        networkMonitor: UpdateNetworkMonitor
+    ) : this(
+        application = application,
+        checkRelease = { repository.checkForUpdate(BuildConfig.VERSION_CODE.toLong(), android.os.Build.VERSION.SDK_INT) },
+        isOnline = networkMonitor::isOnline,
+        repository = repository,
+        networkMonitor = networkMonitor
+    )
+
     companion object {
         private const val PREFS = "update_preferences"
         private const val KEY_LAST_CHECK = "last_successful_check"
@@ -37,9 +52,9 @@ class UpdateViewModel internal constructor(
         private const val KEY_PENDING_NETWORK_DAY = "pending_network_check_day"
         private const val KEY_RECOVERY_ATTEMPT_DAY = "network_recovery_attempt_day"
         private const val KEY_IGNORED_VERSION = "ignored_version_code"
+        private val CHECK_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     }
 
-    private val networkMonitor = UpdateNetworkMonitor(application)
     internal val connectivity = networkMonitor.connectivity
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(
@@ -165,6 +180,7 @@ class UpdateViewModel internal constructor(
         downloadJob = viewModelScope.launch(Dispatchers.IO) {
             var unclaimedFile: File? = null
             try {
+                pruneStaleApks(getApplication(), keepFile = _state.value.downloadedFile)
                 val file = repository.downloadApk(
                     context = getApplication(),
                     release = release,
@@ -220,6 +236,7 @@ class UpdateViewModel internal constructor(
                         )
                     }
                 }
+                throw e
             } catch (e: Exception) {
                 withActiveDownload(token) {
                     _state.update {
@@ -316,20 +333,32 @@ class UpdateViewModel internal constructor(
 
     fun onAppResumed() {
         val state = _state.value
-        if (state.status == UpdateStatus.INSTALLING && state.downloadedFile?.exists() == true) {
-            _state.update {
-                it.copy(
-                    status = UpdateStatus.READY_TO_INSTALL,
-                    message = "系统安装未完成，可重试",
-                    installReady = true,
-                    showProgress = true
-                )
+        val downloaded = state.downloadedFile ?: return
+        if (state.status != UpdateStatus.INSTALLING) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (downloaded.exists()) {
+                _state.update {
+                    if (it.status == UpdateStatus.INSTALLING) {
+                        it.copy(
+                            status = UpdateStatus.READY_TO_INSTALL,
+                            message = "系统安装未完成，可重试",
+                            installReady = true,
+                            showProgress = true
+                        )
+                    } else it
+                }
             }
         }
     }
 
     fun openInstallPermissionSettings() {
-        runCatching { getApplication<Application>().startActivity(UpdateInstaller.unknownSourcesSettingsIntent(getApplication())) }
+        try {
+            getApplication<Application>().startActivity(
+                UpdateInstaller.unknownSourcesSettingsIntent(getApplication())
+            )
+        } catch (_: ActivityNotFoundException) {
+            _state.update { it.copy(message = "无法打开系统安装权限设置页，请手动在系统设置中开启") }
+        }
     }
 
     fun dismissPrompt() {
@@ -344,12 +373,14 @@ class UpdateViewModel internal constructor(
     }
 
     fun formattedLastCheckedAt(): String? = _state.value.lastCheckedAt?.let {
-        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(it))
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(CHECK_TIME_FORMATTER)
     }
 
     fun clearDownloadedFile() {
         val file: File? = _state.value.downloadedFile
-        file?.delete()
+        if (file != null) {
+            viewModelScope.launch(Dispatchers.IO) { file.delete() }
+        }
         _state.update {
             it.copy(
                 status = UpdateStatus.IDLE,
@@ -359,6 +390,20 @@ class UpdateViewModel internal constructor(
                 showProgress = false,
                 message = null
             )
+        }
+    }
+
+    private fun pruneStaleApks(context: Context, keepFile: File?) {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.isDirectory) return
+        val keepPath = keepFile?.absolutePath
+        dir.listFiles()?.forEach { file ->
+            if (file.name.startsWith("medical-question-ai") &&
+                file.name.endsWith(".apk") &&
+                file.absolutePath != keepPath
+            ) {
+                file.delete()
+            }
         }
     }
 }

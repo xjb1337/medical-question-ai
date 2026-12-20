@@ -3,6 +3,11 @@ package com.xjb.medicalquestionai.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,7 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,14 +106,14 @@ fun NewQuestionScreen(
     viewModel: MainViewModel,
     navController: NavController
 ) {
-    val draft by viewModel.draft.collectAsState()
-    val settings by viewModel.settings.collectAsState()
-    val analyzing by viewModel.isAnalyzing.collectAsState()
-    val isImporting by viewModel.isImporting.collectAsState()
-    val editsInFlight by viewModel.imageEditsInFlightIds.collectAsState()
-    val analysisError by viewModel.analysisError.collectAsState()
-    val notice by viewModel.draftNotice.collectAsState()
-    val parkedDraft by viewModel.parkedDraft.collectAsState()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val analyzing by viewModel.isAnalyzing.collectAsStateWithLifecycle()
+    val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val editsInFlight by viewModel.imageEditsInFlightIds.collectAsStateWithLifecycle()
+    val analysisError by viewModel.analysisError.collectAsStateWithLifecycle()
+    val notice by viewModel.draftNotice.collectAsStateWithLifecycle()
+    val parkedDraft by viewModel.parkedDraft.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -156,6 +161,11 @@ fun NewQuestionScreen(
             )
         },
         bottomBar = {
+            AnimatedVisibility(
+                visible = draft.images.isNotEmpty() || draft.text.isNotBlank() || analyzing,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
             Surface(
                 tonalElevation = 0.dp,
                 shadowElevation = 2.dp,
@@ -219,6 +229,7 @@ fun NewQuestionScreen(
                     )
                 }
             }
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
@@ -236,6 +247,9 @@ fun NewQuestionScreen(
                     compact = draft.images.isNotEmpty(),
                     onClick = {
                         navController.openDetail("camera?source=home&sessionId=${draft.sessionId}")
+                    },
+                    onImportGallery = {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 )
             }
@@ -529,7 +543,12 @@ fun NewQuestionScreen(
 }
 
 @Composable
-private fun CameraHeroCard(enabled: Boolean, compact: Boolean, onClick: () -> Unit) {
+private fun CameraHeroCard(
+    enabled: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+    onImportGallery: () -> Unit
+) {
     if (compact) {
         Card(
             onClick = onClick,
@@ -609,14 +628,35 @@ private fun CameraHeroCard(enabled: Boolean, compact: Boolean, onClick: () -> Un
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Surface(shape = RoundedCornerShape(50), color = Color.White, contentColor = BrandGradientEnd) {
-                    Row(
-                        Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(shape = RoundedCornerShape(50), color = Color.White, contentColor = BrandGradientEnd) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("拍照解题", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(10.dp))
+                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Surface(
+                        onClick = onImportGallery,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.20f),
+                        contentColor = Color.White
                     ) {
-                        Text("拍照解题", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(14.dp))
-                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("相册导入", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

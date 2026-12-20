@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 data class CaptureTarget(val file: File, val uri: Uri)
@@ -20,64 +22,40 @@ class ImageImportException(message: String, cause: Throwable? = null) : Exceptio
 
 class ImageStore(private val context: Context) {
 
-    private val imagesDir: File
-        get() = File(context.filesDir, "question_images").apply { mkdirs() }
+    private val imagesDir: File by lazy {
+        File(context.filesDir, "question_images").apply { mkdirs() }
+    }
 
     suspend fun importImage(uri: Uri): DraftImage = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsStream = try {
-            resolver.openInputStream(uri)
-        } catch (e: SecurityException) {
-            throw ImageImportException("没有权限读取这张图片，请重新选择", e)
-        } catch (e: Exception) {
-            throw ImageImportException("无法读取这张图片，请重新选择或换一张图片", e)
-        } ?: throw ImageImportException("无法读取这张图片，请重新选择或换一张图片")
-        try {
-            boundsStream.use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
-        } catch (e: Exception) {
-            throw ImageImportException("无法读取这张图片，请重新选择或换一张图片", e)
-        }
-
-        val originalWidth = bounds.outWidth
-        val originalHeight = bounds.outHeight
-        if (originalWidth <= 0 || originalHeight <= 0) {
-            throw ImageImportException("图片格式无法识别，请换一张 JPG、PNG 或 WEBP 图片")
-        }
-
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = calculateSampleSize(originalWidth, originalHeight, MAX_SOURCE_DIMENSION)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val pixelStream = try {
-            resolver.openInputStream(uri)
-        } catch (e: SecurityException) {
-            throw ImageImportException("没有权限读取这张图片，请重新选择", e)
-        } catch (e: Exception) {
-            throw ImageImportException("无法再次读取这张图片，请重新选择", e)
-        } ?: throw ImageImportException("无法再次读取这张图片，请重新选择")
-        var bitmap: Bitmap? = try {
-            pixelStream.use { stream -> BitmapFactory.decodeStream(stream, null, options) }
-        } catch (e: SecurityException) {
-            throw ImageImportException("没有权限读取这张图片，请重新选择", e)
-        } catch (e: OutOfMemoryError) {
-            throw ImageImportException("图片过大，设备内存不足，请先缩小图片后重试", e)
-        } catch (e: Exception) {
-            throw ImageImportException("图片读取失败，请重新选择或换一张图片", e)
-        }
-        if (bitmap == null) throw ImageImportException("图片解码失败，请换一张图片重试")
-
+        val tempFile = File.createTempFile("import_", ".img", context.cacheDir)
         val token = imageToken()
         val sourceOutput = File(imagesDir, "$SOURCE_PREFIX$token.jpg")
         val displayOutput = File(imagesDir, "$DERIVED_PREFIX$token.jpg")
+        var bitmap: Bitmap? = null
         try {
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw ImageImportException("无法读取这张图片，请重新选择或换一张图片")
+            inputStream.use { input ->
+                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+            }
+
+            val bounds = decodeBounds(tempFile)
+                ?: throw ImageImportException("图片格式无法识别，请换一张 JPG、PNG 或 WEBP 图片")
+            val originalWidth = bounds.outWidth
+            val originalHeight = bounds.outHeight
+
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = calculateSampleSize(originalWidth, originalHeight, MAX_SOURCE_DIMENSION)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            bitmap = BitmapFactory.decodeFile(tempFile.absolutePath, options)
+                ?: throw ImageImportException("图片解码失败，请换一张图片重试")
+
             val orientation = runCatching {
-                resolver.openInputStream(uri)?.use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                } ?: ExifInterface.ORIENTATION_NORMAL
+                ExifInterface(tempFile.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
             bitmap = applyOrientation(bitmap, orientation)
             bitmap = scaleDownTo(bitmap, MAX_SOURCE_DIMENSION)
@@ -104,6 +82,10 @@ class ImageStore(private val context: Context) {
             sourceOutput.delete()
             displayOutput.delete()
             throw e
+        } catch (e: SecurityException) {
+            sourceOutput.delete()
+            displayOutput.delete()
+            throw ImageImportException("没有权限读取这张图片，请重新选择", e)
         } catch (e: OutOfMemoryError) {
             sourceOutput.delete()
             displayOutput.delete()
@@ -113,7 +95,8 @@ class ImageStore(private val context: Context) {
             displayOutput.delete()
             throw ImageImportException("图片处理失败，请重试或换一张图片", e)
         } finally {
-            bitmap.recycle()
+            bitmap?.recycle()
+            tempFile.delete()
         }
     }
 
@@ -247,8 +230,8 @@ class ImageStore(private val context: Context) {
             file.name.startsWith(SOURCE_PREFIX) -> listOf(file, displayFileFor(file))
             else -> listOf(file)
         }
-        candidates.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
-            .forEach { runCatching { if (it.exists()) it.delete() } }
+        candidates.distinctBy { it.absolutePath }
+            .forEach { if (it.exists()) it.delete() }
     }
 
     fun deleteAll(paths: Iterable<String>) {
@@ -263,7 +246,7 @@ class ImageStore(private val context: Context) {
     }
 
     fun deleteCapture(file: File) {
-        runCatching { if (file.exists()) file.delete() }
+        if (file.exists()) file.delete()
     }
 
     /**
@@ -294,7 +277,7 @@ class ImageStore(private val context: Context) {
         return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
     }
 
-    fun totalBytes(paths: List<String>): Long = paths.sumOf { runCatching { File(it).length() }.getOrDefault(0L) }
+    fun totalBytes(paths: List<String>): Long = paths.sumOf { File(it).length() }
 
     private fun importWarnings(originalWidth: Int, originalHeight: Int): List<String> = buildList {
         if (originalWidth < LOW_RES_THRESHOLD || originalHeight < LOW_RES_THRESHOLD) {
@@ -343,7 +326,10 @@ class ImageStore(private val context: Context) {
             val decoder = BitmapRegionDecoder.newInstance(stream, false)
                 ?: error("无法解码图片裁剪区域")
             try {
-                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = calculateSampleSize(region[2], region[3], MAX_SOURCE_DIMENSION)
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
                 decoder.decodeRegion(
                     android.graphics.Rect(region[0], region[1], region[0] + region[2], region[1] + region[3]),
                     options
@@ -383,8 +369,10 @@ class ImageStore(private val context: Context) {
             if (!compressed || temp.length() <= 0L) {
                 throw ImageImportException("图片保存失败，请重试")
             }
-            if (!temp.renameTo(file)) {
-                temp.copyTo(file, overwrite = true)
+            try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } finally {
             temp.delete()

@@ -5,7 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import kotlin.math.abs
 
-internal enum class CropHandle { NONE, MOVE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
+internal enum class CropHandle { NONE, MOVE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, TOP, BOTTOM, LEFT, RIGHT }
 
 /**
  * Screen-only view transform for the crop image. Crop rectangles remain in
@@ -96,7 +96,17 @@ internal object CropGeometry {
             CropHandle.BOTTOM_RIGHT to rect.bottomRight
         ).filter { near(it.second.x, it.second.y) }
             .minByOrNull { (it.second - position).getDistanceSquared() }
-        return corner?.first ?: if (position.x in rect.left..rect.right && position.y in rect.top..rect.bottom) {
+        if (corner != null) return corner.first
+        val midX = (rect.left + rect.right) / 2f
+        val midY = (rect.top + rect.bottom) / 2f
+        val edge = listOf(
+            CropHandle.TOP to Offset(midX, rect.top),
+            CropHandle.BOTTOM to Offset(midX, rect.bottom),
+            CropHandle.LEFT to Offset(rect.left, midY),
+            CropHandle.RIGHT to Offset(rect.right, midY)
+        ).filter { near(it.second.x, it.second.y) }
+            .minByOrNull { (it.second - position).getDistanceSquared() }
+        return edge?.first ?: if (position.x in rect.left..rect.right && position.y in rect.top..rect.bottom) {
             CropHandle.MOVE
         } else CropHandle.NONE
     }
@@ -122,6 +132,18 @@ internal object CropGeometry {
             CropHandle.BOTTOM_RIGHT -> {
                 right = (right + dx).coerceIn(left + MIN_SIZE, 1f)
                 bottom = (bottom + dy).coerceIn(top + MIN_SIZE, 1f)
+            }
+            CropHandle.TOP -> {
+                top = (top + dy).coerceIn(0f, bottom - MIN_SIZE)
+            }
+            CropHandle.BOTTOM -> {
+                bottom = (bottom + dy).coerceIn(top + MIN_SIZE, 1f)
+            }
+            CropHandle.LEFT -> {
+                left = (left + dx).coerceIn(0f, right - MIN_SIZE)
+            }
+            CropHandle.RIGHT -> {
+                right = (right + dx).coerceIn(left + MIN_SIZE, 1f)
             }
             CropHandle.MOVE -> {
                 left = (left + dx).coerceIn(0f, 1f - rect.width)

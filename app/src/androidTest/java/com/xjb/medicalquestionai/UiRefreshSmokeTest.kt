@@ -63,7 +63,7 @@ class UiRefreshSmokeTest {
         compose.onNodeWithText("共 2 张").assertIsDisplayed()
         compose.onNodeWithContentDescription("查看原题图片").performClick()
         compose.onNodeWithText("原题图片 1/2").assertIsDisplayed()
-        compose.onNodeWithText("双指缩放 · 拖动查看 · 双击放大").assertIsDisplayed()
+        compose.onNodeWithText("左右滑动切换 · 双指缩放 · 双击放大").assertIsDisplayed()
         compose.onNodeWithContentDescription("放大").performClick()
         compose.onNodeWithText("150%").assertIsDisplayed()
         compose.onNodeWithContentDescription("关闭图片查看").performClick()

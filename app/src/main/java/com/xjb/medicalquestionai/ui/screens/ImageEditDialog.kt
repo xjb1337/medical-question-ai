@@ -459,8 +459,32 @@ internal fun CropOverlay(
         drawLine(Color.White.copy(alpha = 0.55f), Offset(right - thirdX, top), Offset(right - thirdX, bottom), 1.dp.toPx())
         drawLine(Color.White.copy(alpha = 0.55f), Offset(left, top + thirdY), Offset(right, top + thirdY), 1.dp.toPx())
         drawLine(Color.White.copy(alpha = 0.55f), Offset(left, bottom - thirdY), Offset(right, bottom - thirdY), 1.dp.toPx())
-        listOf(topLeft, topRight, bottomLeft, bottomRight).forEach {
-            drawCircle(Color.White, radius = 6.dp.toPx(), center = it)
+        val armLen = 18.dp.toPx()
+        val backingStroke = 5.dp.toPx()
+        val frontStroke = 3.dp.toPx()
+        val corners = listOf(
+            Triple(topLeft, armLen, armLen),
+            Triple(topRight, -armLen, armLen),
+            Triple(bottomLeft, armLen, -armLen),
+            Triple(bottomRight, -armLen, -armLen)
+        )
+        corners.forEach { (pt, dx, dy) ->
+            drawLine(Color.Black.copy(alpha = 0.45f), pt, Offset(pt.x + dx, pt.y), backingStroke)
+            drawLine(Color.Black.copy(alpha = 0.45f), pt, Offset(pt.x, pt.y + dy), backingStroke)
+            drawLine(Color.White, pt, Offset(pt.x + dx, pt.y), frontStroke)
+            drawLine(Color.White, pt, Offset(pt.x, pt.y + dy), frontStroke)
+        }
+        val midX = (left + right) / 2f
+        val midY = (top + bottom) / 2f
+        val edgeBar = 14.dp.toPx()
+        listOf(
+            Offset(midX - edgeBar, top) to Offset(midX + edgeBar, top),
+            Offset(midX - edgeBar, bottom) to Offset(midX + edgeBar, bottom),
+            Offset(left, midY - edgeBar) to Offset(left, midY + edgeBar),
+            Offset(right, midY - edgeBar) to Offset(right, midY + edgeBar)
+        ).forEach { (start, end) ->
+            drawLine(Color.Black.copy(alpha = 0.45f), start, end, backingStroke)
+            drawLine(Color.White, start, end, frontStroke)
         }
     }
 }

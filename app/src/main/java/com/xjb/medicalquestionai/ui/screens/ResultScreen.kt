@@ -1,6 +1,7 @@
 package com.xjb.medicalquestionai.ui.screens
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -81,7 +82,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -169,14 +169,14 @@ fun ResultScreen(
     }
     val question = questionState.question
     val questionLoading = questionState.loading
-    val task by viewModel.analysisTask.collectAsState()
+    val task by viewModel.analysisTask.collectAsStateWithLifecycle()
     val inputEdits by viewModel.questionInputEdits.collectAsStateWithLifecycle()
     val retryingIds by viewModel.retryingIds.collectAsStateWithLifecycle()
-    val analysisError by viewModel.analysisError.collectAsState()
-    val isCancelling by viewModel.isCancelling.collectAsState()
-    val sendingIds by viewModel.followUpSendingIds.collectAsState()
-    val followUpError by viewModel.followUpError.collectAsState()
-    val followUpStreams by viewModel.followUpStreams.collectAsState()
+    val analysisError by viewModel.analysisError.collectAsStateWithLifecycle()
+    val isCancelling by viewModel.isCancelling.collectAsStateWithLifecycle()
+    val sendingIds by viewModel.followUpSendingIds.collectAsStateWithLifecycle()
+    val followUpError by viewModel.followUpError.collectAsStateWithLifecycle()
+    val followUpStreams by viewModel.followUpStreams.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -186,7 +186,7 @@ fun ResultScreen(
         derivedStateOf { listState.canScrollForward && listState.firstVisibleItemIndex > 1 }
     }
 
-    val settings by viewModel.settings.collectAsState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     var showEditDialog by remember { mutableStateOf(false) }
     var showModelSwitcher by remember { mutableStateOf(false) }
     var answerRevealed by rememberSaveable(questionId) { mutableStateOf(true) }
@@ -254,6 +254,15 @@ fun ResultScreen(
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
             listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        }
+    }
+    LaunchedEffect(followUpStream?.content?.length) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (followUpStream?.sending == true && total > 0) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (total - 1 - lastVisible <= 2) {
+                listState.scrollToItem((total - 1).coerceAtLeast(0))
+            }
         }
     }
     val questionDate = remember(question?.createdAt) {
@@ -400,7 +409,7 @@ fun ResultScreen(
                         if (running != null) {
                             item(key = "analysis-progress", contentType = "analysis-progress") {
                                 // Timer ticks only invalidate this progress item, not the answer page.
-                                val elapsedMs by viewModel.analysisElapsedMs.collectAsState()
+                                val elapsedMs by viewModel.analysisElapsedMs.collectAsStateWithLifecycle()
                                 AnalysisProgressCard(
                                     task = running,
                                     elapsedMs = elapsedMs,
@@ -525,7 +534,7 @@ fun ResultScreen(
                                 CollapsibleSection(
                                     title = "详细解析",
                                     subtitle = "选项分析 · 解题思路 · 知识点",
-                                    initiallyExpanded = q.mode == AnswerMode.DETAILED.storageValue
+                                    initiallyExpanded = q.mode != AnswerMode.FAST.storageValue
                                 ) {
                                     AnalysisDetails(result)
                                 }
@@ -584,9 +593,9 @@ fun ResultScreen(
                                             type = "text/plain"
                                             putExtra(Intent.EXTRA_TEXT, shareText)
                                         }
-                                        runCatching {
+                                        try {
                                             context.startActivity(Intent.createChooser(intent, "分享解析"))
-                                        }.onFailure {
+                                        } catch (_: ActivityNotFoundException) {
                                             scope.launch { snackbarHostState.showSnackbar("当前设备无法打开分享面板") }
                                         }
                                     },
@@ -1241,7 +1250,7 @@ private fun FollowUpInputBar(
                         }
                     }
                     if (value.isBlank() && !sending) {
-                        items(listOf("排除其他选项", "解释关键概念", "梳理鉴别要点"), key = { it }, contentType = { "quick-question" }) { quick ->
+                        items(QUICK_FOLLOW_UPS, key = { it }, contentType = { "quick-question" }) { quick ->
                             SuggestionChip(onClick = { onValueChange(quick) }, label = { Text(quick) })
                         }
                     }
@@ -1362,9 +1371,9 @@ private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit
                     }
                 } else {
                     Text(
-                        readableContent,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "$readableContent ▍",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (stream.reasoningPreview.isNotBlank()) {
@@ -1555,6 +1564,15 @@ private fun EditQuestionDialog(
         }
     )
 }
+
+private val QUICK_FOLLOW_UPS = listOf(
+    "排除其他选项",
+    "高频考点总结",
+    "梳理鉴别要点",
+    "编个记忆口诀",
+    "解释关键概念",
+    "举一反三出题"
+)
 
 private fun AnalysisResult.hasAnswerPreview(): Boolean =
     status == "answered" && (answer.isNotEmpty() || answerText.isNotBlank())

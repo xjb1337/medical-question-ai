@@ -35,9 +35,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.xjb.medicalquestionai.ui.theme.Green100
+import com.xjb.medicalquestionai.ui.theme.Green700
+import com.xjb.medicalquestionai.ui.theme.Red100
+import com.xjb.medicalquestionai.ui.theme.Red700
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -184,8 +190,9 @@ fun AnalysisAnswerCard(
         isChoice -> MaterialTheme.typography.displaySmall
         else -> MaterialTheme.typography.bodyLarge
     }
+    val plainAnswerText = remember(result.answerText) { result.answerText.toReadablePlainText() }
     val answerValue = when {
-        isOutOfScope -> result.answerText.toReadablePlainText().ifBlank { "本题不属于医学学习范围。" }
+        isOutOfScope -> plainAnswerText.ifBlank { "本题不属于医学学习范围。" }
         needsConfirmation && result.answerDisplay == "未能确定答案" -> "信息不足，暂无法确定答案"
         else -> result.answerDisplay
     }
@@ -335,9 +342,9 @@ fun RecognizedQuestionCard(result: AnalysisResult, modifier: Modifier = Modifier
 @Composable
 fun SeenOptionsCard(result: AnalysisResult, modifier: Modifier = Modifier) {
     if (result.questionType != "single" && result.questionType != "multiple") return
-    val answerLetters = result.answer.mapNotNull(::singleOptionLetter).toSet()
-    val seenLetters = result.optionsSeen.map { it.letter.uppercase() }.toSet()
-    val missingAnswerLetters = answerLetters.filterNot { it in seenLetters }
+    val answerLetters = remember(result.answer) { result.answer.mapNotNull(::singleOptionLetter).toSet() }
+    val seenLetters = remember(result.optionsSeen) { result.optionsSeen.map { it.letter.uppercase() }.toSet() }
+    val missingAnswerLetters = remember(answerLetters, seenLetters) { answerLetters.filterNot { it in seenLetters } }
     SectionCard(
         modifier = modifier.testTag("seen-options-card"),
         title = "识别到的选项"
@@ -450,18 +457,39 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
             }
         }
         if (result.optionAnalyses.isNotEmpty()) {
+            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val answerLetters = remember(result.answer) { result.answer.mapNotNull(::singleOptionLetter).toSet() }
             SectionCard(title = "选项分析") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     result.optionAnalyses.forEach { option ->
+                        val v = option.verdict.trim()
+                        val optLetter = singleOptionLetter(option.option)
+                        val explicitlyWrong = v.contains("错误") || v.contains("排除") ||
+                            v.contains("不符合") || v.contains("不正确") || v.contains("干扰") ||
+                            v.equals("incorrect", ignoreCase = true)
+                        val isCorrect = (optLetter != null && optLetter in answerLetters) ||
+                            (!explicitlyWrong && (v.contains("正确") || v.contains("符合") || v.contains("入选") || v.equals("correct", ignoreCase = true)))
+                        val isExcluded = !isCorrect && explicitlyWrong
+                        val badgeContainer = when {
+                            isCorrect -> if (isDark) Color(0xFF143829) else Green100
+                            isExcluded -> if (isDark) Color(0xFF3A1E1E) else Red100
+                            else -> MaterialTheme.colorScheme.secondaryContainer
+                        }
+                        val badgeContent = when {
+                            isCorrect -> if (isDark) Color(0xFF6EE7B7) else Green700
+                            isExcluded -> if (isDark) Color(0xFFFCA5A5) else Red700
+                            else -> MaterialTheme.colorScheme.onSecondaryContainer
+                        }
                         Row(verticalAlignment = Alignment.Top) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
+                                color = badgeContainer
                             ) {
                                 Text(
                                     option.option,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
+                                    color = badgeContent,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
@@ -472,7 +500,7 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
                                         option.verdict,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = if (isCorrect || isExcluded) badgeContent else MaterialTheme.colorScheme.primary
                                     )
                                 }
                                 SelectionContainer {
