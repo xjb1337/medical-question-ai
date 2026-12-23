@@ -67,12 +67,12 @@ class ImageStoreCropTest {
     }
 
     @Test
-    fun cropUsesTheHighResolutionSourceInsteadOfThe1800pxDerivedCopy() = runBlocking {
+    fun cropUsesTheHighResolutionSourceInsteadOfThe1440pxDerivedCopy() = runBlocking {
         val source = sourceImage(2400, 1600)
         val imported = store.importImage(Uri.fromFile(source))
         try {
             val sourcePath = requireNotNull(imported.sourcePath)
-            assertDimensions(imported.path, 1800, 1200)
+            assertDimensions(imported.path, 1440, 960)
             assertDimensions(sourcePath, 2400, 1600)
 
             val cropped = store.cropCopy(imported.path, RectF(0f, 0f, 0.25f, 0.25f))
@@ -90,7 +90,7 @@ class ImageStoreCropTest {
     }
 
     @Test
-    fun base64UploadCopyIsAlwaysConstrainedTo1800Px() = runBlocking {
+    fun base64UploadCopyIsAlwaysConstrainedToMaxDimension() = runBlocking {
         val imported = store.importImage(Uri.fromFile(sourceImage(2400, 1600)))
         try {
             listOf(imported.path, requireNotNull(imported.sourcePath)).forEach { path ->
@@ -153,26 +153,38 @@ class ImageStoreCropTest {
     }
 
     @Test
-    fun importedSourceAndDerivedCopyAreStoredWithExifOrientationApplied() = runBlocking {
+    fun importedSourcePreservesOriginalBytesAndDerivedCopyAppliesExifOrientation() = runBlocking {
         val source = sourceImage(2000, 1000)
         ExifInterface(source.absolutePath).apply {
             setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
             setAttribute(ExifInterface.TAG_ARTIST, "SYNTHETIC_ONLY")
             saveAttributes()
         }
+        val originalBytes = source.readBytes()
         val imported = store.importImage(Uri.fromFile(source))
         try {
             val sourcePath = requireNotNull(imported.sourcePath)
-            assertDimensions(imported.path, 900, 1800)
-            assertDimensions(sourcePath, 1000, 2000)
-            val orientation = ExifInterface(sourcePath).getAttributeInt(
+            assertEquals(1000, imported.width)
+            assertEquals(2000, imported.height)
+            assertDimensions(imported.path, 720, 1440)
+            assertArrayEquals(originalBytes, File(sourcePath).readBytes())
+            val displayOrientation = ExifInterface(imported.path).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_UNDEFINED
             )
             assertTrue(
-                orientation == ExifInterface.ORIENTATION_NORMAL ||
-                    orientation == ExifInterface.ORIENTATION_UNDEFINED
+                displayOrientation == ExifInterface.ORIENTATION_NORMAL ||
+                    displayOrientation == ExifInterface.ORIENTATION_UNDEFINED
             )
+            // Cropping a raw EXIF-rotated source must still respect oriented coordinates.
+            val cropped = store.cropCopy(imported.path, RectF(0f, 0f, 0.5f, 0.25f))
+            try {
+                assertEquals(500, cropped.width)
+                assertEquals(500, cropped.height)
+                assertDimensions(cropped.path, 500, 500)
+            } finally {
+                store.delete(cropped.path)
+            }
         } finally {
             store.delete(imported.path)
         }
@@ -188,7 +200,7 @@ class ImageStoreCropTest {
             assertEquals(1600, meta.width)
             assertEquals(2400, meta.height)
             assertDimensions(sourcePath, 1600, 2400)
-            assertDimensions(imported.path, 1200, 1800)
+            assertDimensions(imported.path, 960, 1440)
             assertEquals(sourcePath, meta.sourcePath)
         } finally {
             store.delete(imported.path)

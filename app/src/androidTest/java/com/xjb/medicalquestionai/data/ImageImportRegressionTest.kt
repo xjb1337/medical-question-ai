@@ -166,8 +166,8 @@ class ImageImportRegressionTest {
         assertEquals(2000, imported.height)
         val displayBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(imported.path, displayBounds)
-        assertEquals("upload copy should stay within 1800 max side", 900, displayBounds.outWidth)
-        assertEquals(1800, displayBounds.outHeight)
+        assertEquals("upload copy should stay within 1440 max side", 720, displayBounds.outWidth)
+        assertEquals(1440, displayBounds.outHeight)
 
         val outputExif = ExifInterface(imported.path)
         // Android JPEG encoders may omit orientation or write UNDEFINED after pixel rotation.
