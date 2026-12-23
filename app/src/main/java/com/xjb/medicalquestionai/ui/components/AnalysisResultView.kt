@@ -44,43 +44,24 @@ import com.xjb.medicalquestionai.ui.theme.Green100
 import com.xjb.medicalquestionai.ui.theme.Green700
 import com.xjb.medicalquestionai.ui.theme.Red100
 import com.xjb.medicalquestionai.ui.theme.Red700
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xjb.medicalquestionai.data.AnalysisResult
+import com.xjb.medicalquestionai.data.OptionAnalysis
 
-/**
- * 结果内容。非 compact 时按“答案 → 关键警示 → 详细解析”的顺序展示；
- * compact 用于解析过程中的答案预览，只渲染答案卡片。
- */
-@Composable
-fun AnalysisResultView(
-    result: AnalysisResult,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false
-) {
-    if (compact) {
-        AnalysisAnswerCard(result = result, modifier = modifier, compact = true)
-        return
-    }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        AnalysisAnswerCard(result)
-        if (result.needsCaptureCompletenessReview) {
-            CaptureCompletenessCard(result)
-        }
-        if (result.recognizedQuestion.isNotBlank()) {
-            RecognizedQuestionCard(result)
-        }
-        if (result.questionType == "single" || result.questionType == "multiple") {
-            SeenOptionsCard(result)
-        }
-        if (result.warnings.isNotEmpty()) {
-            AnalysisWarningCard(result.warnings)
-        }
-        AnalysisDetails(result)
-    }
-}
+private val OptionCorrectDarkBg = Color(0xFF143829)
+private val OptionCorrectDarkFg = Color(0xFF6EE7B7)
+private val OptionExcludedDarkBg = Color(0xFF3A1E1E)
+private val OptionExcludedDarkFg = Color(0xFFFCA5A5)
+
+private data class ClassifiedOptionAnalysis(
+    val analysis: OptionAnalysis,
+    val isCorrect: Boolean,
+    val isExcluded: Boolean
+)
 
 /** 多题或题干/选项不完整时的明确提示；操作入口复用结果页底部的编辑、补图与重新解析。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,6 +145,7 @@ fun CaptureCompletenessCard(
 /**
  * 参考答案卡片。单选题/多选题的答案字母放大；填空与简答使用正常正文层级，便于长文本阅读。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AnalysisAnswerCard(
     result: AnalysisResult,
@@ -172,6 +154,9 @@ fun AnalysisAnswerCard(
     revealAnswer: Boolean = true,
     onToggleRevealAnswer: (() -> Unit)? = null
 ) {
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isDark = remember(surfaceColor) { surfaceColor.luminance() < 0.5f }
+    val fontScale = LocalDensity.current.fontScale
     val isOutOfScope = result.status == "out_of_scope"
     val needsConfirmation = result.needsConfirmation
     val container = when {
@@ -198,16 +183,23 @@ fun AnalysisAnswerCard(
     }
     val showAnswerText = result.answerText.isNotBlank() && result.answerText != result.answerDisplay
     val sideBySide = isChoice && !isOutOfScope && !needsConfirmation &&
-        showAnswerText && result.answerText.length <= 24
+        showAnswerText && result.answerText.length <= 24 && fontScale < 1.35f
+    val cardBorderColor = when {
+        isOutOfScope -> MaterialTheme.colorScheme.outlineVariant
+        needsConfirmation -> MaterialTheme.colorScheme.tertiary.copy(alpha = if (isDark) 0.45f else 0.35f)
+        else -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.22f)
+    }
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = container),
-        border = BorderStroke(1.dp, if (needsConfirmation || isOutOfScope)
-            MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+        border = BorderStroke(1.dp, cardBorderColor)
     ) {
         Column(Modifier.padding(if (compact) 16.dp else 20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
                     when {
                         isOutOfScope -> Icons.Outlined.Info
@@ -224,27 +216,28 @@ fun AnalysisAnswerCard(
                         needsConfirmation -> "需要核对"
                         else -> "参考答案"
                     },
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                     color = onContainer,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2
                 )
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 if (compact) {
                     Tag("预览", onContainer)
                 } else if (!isOutOfScope) {
                     if (onToggleRevealAnswer != null) {
                         IconButton(
                             onClick = onToggleRevealAnswer,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 if (revealAnswer) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = if (revealAnswer) "遮挡答案自测" else "显示答案",
                                 tint = onContainer,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                        Spacer(Modifier.width(4.dp))
                     }
                     StatusChip(result.confidenceLabel)
                 }
@@ -252,18 +245,32 @@ fun AnalysisAnswerCard(
             Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
             if (!revealAnswer && !compact && !isOutOfScope) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
                     shape = MaterialTheme.shapes.medium,
-                    color = onContainer.copy(alpha = 0.08f),
+                    color = onContainer.copy(alpha = if (isDark) 0.14f else 0.08f),
+                    border = BorderStroke(1.dp, onContainer.copy(alpha = if (isDark) 0.28f else 0.18f)),
                     onClick = { onToggleRevealAnswer?.invoke() }
                 ) {
-                    Text(
-                        "答案已遮挡 · 点击揭晓",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = onContainer,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Visibility,
+                            contentDescription = null,
+                            tint = onContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "答案已遮挡 · 点击揭晓",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = onContainer
+                        )
+                    }
                 }
             } else if (sideBySide) {
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -276,7 +283,7 @@ fun AnalysisAnswerCard(
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    SelectionContainer {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
                         Text(
                             result.answerText,
                             modifier = Modifier.padding(bottom = 4.dp),
@@ -284,7 +291,7 @@ fun AnalysisAnswerCard(
                                 fontSize = 19.sp,
                                 lineHeight = 26.sp
                             ),
-                            color = onContainer.copy(alpha = 0.88f)
+                            color = onContainer.copy(alpha = 0.90f)
                         )
                     }
                 }
@@ -303,14 +310,17 @@ fun AnalysisAnswerCard(
                         Text(
                             result.answerText,
                             style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-                            color = onContainer.copy(alpha = 0.88f)
+                            color = onContainer.copy(alpha = 0.90f)
                         )
                     }
                 }
             }
             if (!compact) {
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Tag(result.typeLabel(), onContainer)
                     if (result.status == "needs_confirmation") Tag("待确认", onContainer)
                     if (isOutOfScope) Tag("范围外", onContainer)
@@ -366,6 +376,11 @@ fun SeenOptionsCard(result: AnalysisResult, modifier: Modifier = Modifier) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
                                 MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            contentColor = if (isAnswer) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
                             }
                         ) {
                             Text(
@@ -412,6 +427,7 @@ fun SeenOptionsCard(result: AnalysisResult, modifier: Modifier = Modifier) {
 /** 详细解析：图片观察、选项分析、解题思路、知识点、易错点与调用信息。 */
 @Composable
 fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
+    val detailBodyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (result.warnings.isNotEmpty()) {
             SectionCard(title = "警示与提醒") {
@@ -457,27 +473,39 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
             }
         }
         if (result.optionAnalyses.isNotEmpty()) {
-            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val surfaceColor = MaterialTheme.colorScheme.surface
+            val isDark = remember(surfaceColor) { surfaceColor.luminance() < 0.5f }
             val answerLetters = remember(result.answer) { result.answer.mapNotNull(::singleOptionLetter).toSet() }
+            val classifiedOptions = remember(result.optionAnalyses, answerLetters) {
+                result.optionAnalyses.map { option ->
+                    val v = option.verdict.trim()
+                    val optLetter = singleOptionLetter(option.option)
+                    val explicitlyWrong = v.contains("错误") || v.contains("排除") ||
+                        v.contains("不符合") || v.contains("不正确") || v.contains("干扰") ||
+                        v.equals("incorrect", ignoreCase = true)
+                    val isCorrect = (optLetter != null && optLetter in answerLetters) ||
+                        (!explicitlyWrong && (v.contains("正确") || v.contains("符合") || v.contains("入选") || v.equals("correct", ignoreCase = true)))
+                    ClassifiedOptionAnalysis(
+                        analysis = option,
+                        isCorrect = isCorrect,
+                        isExcluded = !isCorrect && explicitlyWrong
+                    )
+                }
+            }
             SectionCard(title = "选项分析") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    result.optionAnalyses.forEach { option ->
-                        val v = option.verdict.trim()
-                        val optLetter = singleOptionLetter(option.option)
-                        val explicitlyWrong = v.contains("错误") || v.contains("排除") ||
-                            v.contains("不符合") || v.contains("不正确") || v.contains("干扰") ||
-                            v.equals("incorrect", ignoreCase = true)
-                        val isCorrect = (optLetter != null && optLetter in answerLetters) ||
-                            (!explicitlyWrong && (v.contains("正确") || v.contains("符合") || v.contains("入选") || v.equals("correct", ignoreCase = true)))
-                        val isExcluded = !isCorrect && explicitlyWrong
+                    classifiedOptions.forEach { classified ->
+                        val option = classified.analysis
+                        val isCorrect = classified.isCorrect
+                        val isExcluded = classified.isExcluded
                         val badgeContainer = when {
-                            isCorrect -> if (isDark) Color(0xFF143829) else Green100
-                            isExcluded -> if (isDark) Color(0xFF3A1E1E) else Red100
+                            isCorrect -> if (isDark) OptionCorrectDarkBg else Green100
+                            isExcluded -> if (isDark) OptionExcludedDarkBg else Red100
                             else -> MaterialTheme.colorScheme.secondaryContainer
                         }
                         val badgeContent = when {
-                            isCorrect -> if (isDark) Color(0xFF6EE7B7) else Green700
-                            isExcluded -> if (isDark) Color(0xFFFCA5A5) else Red700
+                            isCorrect -> if (isDark) OptionCorrectDarkFg else Green700
+                            isExcluded -> if (isDark) OptionExcludedDarkFg else Red700
                             else -> MaterialTheme.colorScheme.onSecondaryContainer
                         }
                         Row(verticalAlignment = Alignment.Top) {
@@ -507,7 +535,7 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
                                     Text(
                                         option.reason,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = detailBodyColor
                                     )
                                 }
                             }
@@ -540,7 +568,8 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
                                 Text(
                                     step.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (step.detail.isNotBlank()) {
                                     Spacer(Modifier.height(3.dp))
@@ -548,7 +577,7 @@ fun AnalysisDetails(result: AnalysisResult, modifier: Modifier = Modifier) {
                                         Text(
                                             step.detail,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = detailBodyColor
                                         )
                                     }
                                 }
@@ -661,7 +690,7 @@ private fun StatusChip(text: String) {
 private fun Tag(text: String, contentColor: Color) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = contentColor.copy(alpha = 0.10f)
+        color = contentColor.copy(alpha = 0.12f)
     ) {
         Text(
             text,
@@ -678,17 +707,18 @@ private fun BulletCard(
     icon: @Composable () -> Unit,
     items: List<String>
 ) {
+    val bodyColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
     SectionCard(title = title) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items.forEach { item ->
                 Row(verticalAlignment = Alignment.Top) {
                     icon()
                     Spacer(Modifier.width(8.dp))
-                    SelectionContainer {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
                         Text(
                             item,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = bodyColor
                         )
                     }
                 }

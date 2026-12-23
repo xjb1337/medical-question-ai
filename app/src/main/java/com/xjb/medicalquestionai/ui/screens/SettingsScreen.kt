@@ -1,6 +1,12 @@
 package com.xjb.medicalquestionai.ui.screens
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -24,9 +30,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -38,6 +47,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -60,6 +71,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +83,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,6 +92,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.medicalquestionai.BuildConfig
 import com.xjb.medicalquestionai.MainViewModel
@@ -114,6 +132,22 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isLargeFont = LocalConfiguration.current.fontScale >= 1.4f
+
+    var notificationsEnabled by remember(context) { mutableStateOf(areNotificationsEnabledSafely(context)) }
+    var batteryUnrestricted by remember(context) { mutableStateOf(isBatteryOptimizationIgnoredSafely(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsEnabled = areNotificationsEnabledSafely(context)
+                batteryUnrestricted = isBatteryOptimizationIgnoredSafely(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var apiKeyInput by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
@@ -133,7 +167,12 @@ fun SettingsScreen(
 
     val keyFocusRequester = remember { FocusRequester() }
     val keyBringIntoViewRequester = remember { BringIntoViewRequester() }
+    val listState = rememberLazyListState()
     val activeProfile = settings.activeProfile
+    val activePreset = remember(activeProfile.presetId) {
+        ProviderCatalog.findPreset(activeProfile.presetId)
+    }
+    val presetModels = remember(activePreset) { activePreset?.defaultModels.orEmpty() }
 
     fun showConnectionResult(message: String, ok: Boolean) {
         connectionStatus = message
@@ -147,10 +186,15 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(focusKeyRequested) {
+    LaunchedEffect(focusKeyRequested, settings.isDeepSeekOfficial) {
         if (focusKeyRequested) {
-            keyBringIntoViewRequester.bringIntoView()
-            keyFocusRequester.requestFocus()
+            // Indices: 0=appearance, 1=model-services, 2=deepseek-guide (when official), next=api-key.
+            val keyItemIndex = if (settings.isDeepSeekOfficial) 3 else 2
+            listState.animateScrollToItem(keyItemIndex)
+            runCatching {
+                keyBringIntoViewRequester.bringIntoView()
+                keyFocusRequester.requestFocus()
+            }
             focusKeyRequested = false
         }
     }
@@ -166,6 +210,7 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
@@ -174,14 +219,11 @@ fun SettingsScreen(
                 end = 20.dp,
                 top = padding.calculateTopPadding() + 12.dp,
                 bottom = padding.calculateBottomPadding() +
-                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
-            )
+                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 58.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
+            item(key = "appearance", contentType = "section") {
                     SectionCard(title = "外观") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -197,7 +239,9 @@ fun SettingsScreen(
                             }
                         }
                     }
+            }
 
+            item(key = "model-services", contentType = "section") {
                     SectionCard(
                         title = "模型服务（OpenAI 兼容）",
                         trailing = {
@@ -238,7 +282,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        val presetModels = ProviderCatalog.findPreset(activeProfile.presetId)?.defaultModels.orEmpty()
                         if (presetModels.isNotEmpty() || settings.apiKeyConfigured) {
                             Spacer(Modifier.height(10.dp))
                             Row(
@@ -297,19 +340,23 @@ fun SettingsScreen(
                             }
                         }
                     }
+            }
 
                     if (settings.isDeepSeekOfficial) {
-                        DeepSeekBindingGuide(
-                            expanded = guideExpanded,
-                            keyConfigured = settings.apiKeyConfigured,
-                            onExpandedChange = { guideExpanded = it },
-                            onEnterKey = {
-                                guideExpanded = false
-                                focusKeyRequested = true
-                            }
-                        )
+                        item(key = "deepseek-guide", contentType = "section") {
+                            DeepSeekBindingGuide(
+                                expanded = guideExpanded,
+                                keyConfigured = settings.apiKeyConfigured,
+                                onExpandedChange = { guideExpanded = it },
+                                onEnterKey = {
+                                    guideExpanded = false
+                                    focusKeyRequested = true
+                                }
+                            )
+                        }
                     }
 
+            item(key = "api-key", contentType = "section") {
                     SectionCard(title = "密钥与连接 · ${activeProfile.name}") {
                         if (settings.keyStoreUnavailable) {
                             InfoBanner("当前设备安全存储不可用，密钥仅在本次运行期间暂存内存。")
@@ -345,7 +392,7 @@ fun SettingsScreen(
                                 .focusRequester(keyFocusRequester),
                             label = { Text(if (settings.apiKeyConfigured) "输入新密钥以替换" else "粘贴 API 密钥") },
                             placeholder = {
-                                Text(ProviderCatalog.findPreset(activeProfile.presetId)?.apiKeyPlaceholder ?: "sk-…")
+                                Text(activePreset?.apiKeyPlaceholder ?: "sk-…")
                             },
                             singleLine = true,
                             enabled = !isTesting,
@@ -482,7 +529,9 @@ fun SettingsScreen(
                             )
                         }
                     }
+            }
 
+            item(key = "answer-mode", contentType = "section") {
                     SectionCard(title = "做题模式") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             AnswerMode.entries.forEach { mode ->
@@ -495,7 +544,62 @@ fun SettingsScreen(
                             }
                         }
                     }
+            }
 
+            item(key = "background-keepalive", contentType = "section") {
+                    SectionCard(title = "后台保活与通知") {
+                        Text(
+                            "切到后台或返回首页也会继续搜题；开启通知与「电池无限制」可接收答案提醒并降低系统强杀概率。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            BackgroundStatusRow(
+                                icon = if (notificationsEnabled) {
+                                    Icons.Outlined.NotificationsActive
+                                } else {
+                                    Icons.Outlined.NotificationsOff
+                                },
+                                title = "消息通知",
+                                statusLabel = if (notificationsEnabled) "已开启" else "未开启",
+                                statusPositive = notificationsEnabled,
+                                description = "解析完成时推送参考答案预览，并支持在通知栏直接停止",
+                                actionLabel = if (notificationsEnabled) "管理" else "去开启",
+                                stackAction = isLargeFont,
+                                onAction = {
+                                    if (!openNotificationSettingsSafely(context)) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("无法打开通知设置，请在系统设置中手动调整")
+                                        }
+                                    }
+                                }
+                            )
+                            BackgroundStatusRow(
+                                icon = if (batteryUnrestricted) {
+                                    Icons.Outlined.BatteryChargingFull
+                                } else {
+                                    Icons.Outlined.BatterySaver
+                                },
+                                title = "电池优化",
+                                statusLabel = if (batteryUnrestricted) "无限制" else "受优化",
+                                statusPositive = batteryUnrestricted,
+                                description = "设为「无限制」可降低切后台时被系统强杀的概率",
+                                actionLabel = if (batteryUnrestricted) "管理" else "去设置",
+                                stackAction = isLargeFont,
+                                onAction = {
+                                    if (!openBatteryOptimizationSettingsSafely(context)) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("无法打开电池设置，请在系统设置中手动调整")
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+            }
+
+            item(key = "data-privacy", contentType = "section") {
                     SectionCard(title = "数据与隐私") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -556,12 +660,16 @@ fun SettingsScreen(
                             }
                         }
                     }
+            }
 
+            item(key = "app-update", contentType = "section") {
                     UpdateSection(
                         updateViewModel = updateViewModel,
                         canInstall = !isAnalyzing && followUpSendingIds.isEmpty()
                     )
+            }
 
+            item(key = "about", contentType = "section") {
                     SectionCard(title = "关于") {
                         Text(
                             "医学拍题助手",
@@ -581,8 +689,6 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.height(18.dp))
-                }
             }
         }
     }
@@ -867,3 +973,202 @@ private fun ModeCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BackgroundStatusRow(
+    icon: ImageVector,
+    title: String,
+    statusLabel: String,
+    statusPositive: Boolean,
+    description: String,
+    actionLabel: String,
+    stackAction: Boolean,
+    onAction: () -> Unit
+) {
+    val badgeBg = if (statusPositive) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val badgeFg = if (statusPositive) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    val iconTint = if (statusPositive) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.error
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    ) {
+        if (stackAction) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = badgeBg,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            ) {
+                                Text(
+                                    statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text(actionLabel, maxLines = 1, softWrap = false)
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = badgeBg,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        ) {
+                            Text(
+                                statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeFg,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                ) {
+                    Text(actionLabel, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+private fun areNotificationsEnabledSafely(context: Context): Boolean =
+    runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+        .getOrDefault(false)
+
+private fun isBatteryOptimizationIgnoredSafely(context: Context): Boolean =
+    runCatching {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }.getOrDefault(false)
+
+private fun openNotificationSettingsSafely(context: Context): Boolean {
+    val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    } else {
+        Intent("android.settings.APP_NOTIFICATION_SETTINGS").apply {
+            putExtra("app_package", context.packageName)
+            putExtra("app_uid", context.applicationInfo.uid)
+        }
+    }
+    return startSettingsIntentSafely(context, primary) ||
+        startSettingsIntentSafely(context, appDetailsSettingsIntent(context))
+}
+
+private fun openBatteryOptimizationSettingsSafely(context: Context): Boolean {
+    val primary = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    return startSettingsIntentSafely(context, primary) ||
+        startSettingsIntentSafely(context, appDetailsSettingsIntent(context))
+}
+
+private fun appDetailsSettingsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+
+private fun startSettingsIntentSafely(context: Context, intent: Intent): Boolean =
+    runCatching {
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)

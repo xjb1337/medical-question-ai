@@ -15,7 +15,10 @@ enum class AnalysisTaskStatus(val label: String) {
     INTERRUPTED("已中断");
 
     val isActive: Boolean
-        get() = this in setOf(PREPARING, UPLOADING, WAITING, RECEIVING, VALIDATING)
+        get() = when (this) {
+            PREPARING, UPLOADING, WAITING, RECEIVING, VALIDATING -> true
+            COMPLETED, FAILED, CANCELLED, INTERRUPTED -> false
+        }
 }
 
 enum class AnalysisStageStatus { PENDING, RUNNING, DONE, FAILED }
@@ -31,7 +34,7 @@ data class AnalysisTaskState(
     val status: AnalysisTaskStatus,
     val stages: List<AnalysisStage>,
     val preview: AnalysisPreview? = null,
-    val reasoningPreview: String = "",
+    val isThinking: Boolean = false,
     val startedAtElapsedRealtime: Long = 0L,
     val mode: AnswerMode = AnswerMode.STANDARD,
     val errorMessage: String? = null
@@ -40,13 +43,26 @@ data class AnalysisTaskState(
     val statusLabel: String get() = status.label
 }
 
-/** 追问的流式状态：正文与思考内容分轨，页面退出后仍可在返回时继续展示。 */
+/** 追问的流式状态：仅记录思考状态与正文，页面退出后仍可在返回时继续展示。 */
 data class FollowUpStreamState(
     val questionId: String,
     val requestId: String = "",
     val sending: Boolean = true,
     val content: String = "",
-    val reasoningPreview: String = "",
+    val isThinking: Boolean = false,
     val startedAtElapsedRealtime: Long = 0L,
     val error: String? = null
+)
+
+enum class TaskBannerKind { ANALYZING, FOLLOW_UP, COMPLETED, FAILED, CANCELLED }
+
+data class TaskBannerState(
+    val questionId: String,
+    val requestId: String,
+    val kind: TaskBannerKind,
+    val title: String,
+    val detail: String,
+    val startedAtElapsedRealtime: Long = 0L,
+    val answerSnippet: String? = null,
+    val isActive: Boolean = false
 )

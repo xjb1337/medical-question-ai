@@ -45,12 +45,13 @@ internal fun QuestionDraft?.hasContent(): Boolean =
 internal fun canParkDraft(current: QuestionDraft?, parked: QuestionDraft?): Boolean =
     !current.hasContent() || !parked.hasContent()
 
-/** 生命周期退出判定，抽成纯函数便于 JVM 验证旋转/重组不误停。 */
+/** 生命周期退出判定：切后台、锁屏、离开解析页或旋转都不自动停止，仅用户显式停止或「拍摄下一题」才停止。 */
 enum class LifecycleStopEvent { DESTROY, STOP, OTHER }
 
 object StopPolicy {
+    @Suppress("UNUSED_PARAMETER")
     fun shouldStopOnLifecycle(event: LifecycleStopEvent, changingConfigurations: Boolean): Boolean =
-        !changingConfigurations && (event == LifecycleStopEvent.DESTROY || event == LifecycleStopEvent.STOP)
+        false
 
     fun matchesRequest(activeRequestId: String?, expectedRequestId: String?): Boolean =
         expectedRequestId == null || activeRequestId == expectedRequestId

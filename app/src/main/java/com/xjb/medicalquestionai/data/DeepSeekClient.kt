@@ -18,6 +18,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,6 +30,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -212,13 +215,52 @@ internal fun downgradeRequestForCompat(request: ChatRequest, errorBody: String):
 }
 
 class DeepSeekClient internal constructor(private val client: OkHttpClient) {
-    constructor() : this(OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        // 流式回答的耗时由调用侧 withTimeout 按快速/标准/详细档位控制；
-        // 这里不能设 45s 固定读超时，否则长答案会在模式超时前被 OkHttp 截断。
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build())
+    constructor() : this(buildDefaultClient())
+
+    private val lastPrewarmByOrigin = ConcurrentHashMap<String, Long>()
+    private val prewarmClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * 非阻塞预热指定服务商域名的 DNS + TCP + TLS 连接，削减首次请求握手延迟。
+     * 同一域名 60 秒内最多触发一次；不携带密钥，任何失败均静默忽略。
+     */
+    fun prewarm(baseUrl: String) {
+        try {
+            val endpoint = buildEndpoint(baseUrl, "") ?: return
+            val httpUrl = endpoint.toHttpUrlOrNull() ?: return
+            val originKey = "${httpUrl.scheme}://${httpUrl.host}:${httpUrl.port}"
+            val nowNs = System.nanoTime()
+            var shouldFire = false
+            lastPrewarmByOrigin.compute(originKey) { _, prev ->
+                if (prev == null || nowNs - prev >= PREWARM_THROTTLE_NS) {
+                    shouldFire = true
+                    nowNs
+                } else {
+                    prev
+                }
+            }
+            if (!shouldFire) return
+            val req = Request.Builder()
+                .url(httpUrl)
+                .head()
+                .build()
+            prewarmClient.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = Unit
+                override fun onResponse(call: Call, response: Response) {
+                    runCatching { response.close() }
+                }
+            })
+        } catch (_: Throwable) {
+            // 预热仅用于提速，绝不影响主流程。
+        }
+    }
 
     /**
      * 真正的流式请求：OkHttp enqueue + callbackFlow。
@@ -227,15 +269,10 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
     fun stream(request: ChatRequest): Flow<ChatStreamEvent> = streamInternal(request, allowCompatRetry = true)
 
     private fun streamInternal(request: ChatRequest, allowCompatRetry: Boolean): Flow<ChatStreamEvent> = callbackFlow {
-        val httpRequest = buildHttpRequest(request, stream = true)
-        val timingClient = client.newBuilder()
-            .eventListener(object : EventListener() {
-                override fun requestBodyEnd(call: Call, byteCount: Long) {
-                    trySend(ChatStreamEvent.RequestBodySent)
-                }
-            })
-            .build()
-        val call = timingClient.newCall(httpRequest)
+        val httpRequest = buildHttpRequest(request, stream = true) {
+            trySend(ChatStreamEvent.RequestBodySent)
+        }
+        val call = client.newCall(httpRequest)
         val closed = AtomicBoolean(false)
         val startedAtNs = System.nanoTime()
         val firstEventAtNs = AtomicLong(0L)
@@ -563,7 +600,11 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
             }
         }
 
-    private fun buildHttpRequest(request: ChatRequest, stream: Boolean): Request {
+    private fun buildHttpRequest(
+        request: ChatRequest,
+        stream: Boolean,
+        onBodySent: (() -> Unit)? = null
+    ): Request {
         val cleanedKey = SecureKeyStore.sanitizeApiKey(request.apiKey)
         SecureKeyStore.validateApiKey(cleanedKey)?.let { throw ApiException(it) }
         val endpoint = buildEndpoint(request.baseUrl, "/chat/completions")
@@ -577,6 +618,11 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
             .url(endpoint)
             .addHeader("Authorization", "Bearer $cleanedKey")
             .addHeader("Content-Type", "application/json")
+            .apply {
+                if (onBodySent != null) {
+                    tag(RequestBodySentCallback::class.java, RequestBodySentCallback(onBodySent))
+                }
+            }
             .post(payloadBytes.toRequestBody(JSON_TYPE))
             .build()
     }
@@ -703,13 +749,39 @@ class DeepSeekClient internal constructor(private val client: OkHttpClient) {
         return out.toString(Charsets.UTF_8.name())
     }
 
+    private class RequestBodySentCallback(val onSent: () -> Unit)
+
     companion object {
         private const val CHAT_ONCE_TIMEOUT_MS = 120_000L
         private const val CHECK_TIMEOUT_MS = 30_000L
         private const val FIRST_EVENT_TIMEOUT_MS = 45_000L
         private const val NO_PROGRESS_TIMEOUT_MS = 45_000L
         private const val MAX_REQUEST_BYTES = 28 * 1024 * 1024
+        private const val PREWARM_THROTTLE_NS = 60_000_000_000L
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val BODY_SENT_EVENT_LISTENER = object : EventListener() {
+            override fun requestBodyEnd(call: Call, byteCount: Long) {
+                call.request().tag(RequestBodySentCallback::class.java)?.onSent?.invoke()
+            }
+        }
+
+        private fun buildDefaultClient(): OkHttpClient {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 6
+            }
+            return OkHttpClient.Builder()
+                .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+                .dispatcher(dispatcher)
+                .retryOnConnectionFailure(true)
+                .eventListenerFactory { BODY_SENT_EVENT_LISTENER }
+                .connectTimeout(15, TimeUnit.SECONDS)
+                // 流式回答的耗时由调用侧 withTimeout 按快速/标准/详细档位控制；
+                // 这里不能设 45s 固定读超时，否则长答案会在模式超时前被 OkHttp 截断。
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
 
         internal fun isTerminalFinishReason(reason: String?): Boolean =
             reason?.trim()?.lowercase() in setOf("stop", "normal", "end_turn")

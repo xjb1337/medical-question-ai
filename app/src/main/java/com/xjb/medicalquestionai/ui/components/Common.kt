@@ -44,7 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.xjb.medicalquestionai.data.AnswerMode
 import com.xjb.medicalquestionai.data.QuestionType
@@ -445,8 +443,3 @@ fun rememberFileImageRequest(path: String, revision: Long = 0): ImageRequest {
             .build()
     }
 }
-
-@Composable
-fun rememberFilePainter(path: String) = rememberAsyncImagePainter(
-    model = rememberFileImageRequest(path)
-)

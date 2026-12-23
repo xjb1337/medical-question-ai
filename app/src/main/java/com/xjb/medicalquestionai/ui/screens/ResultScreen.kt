@@ -1,9 +1,6 @@
 package com.xjb.medicalquestionai.ui.screens
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import com.xjb.medicalquestionai.hasRepeatedJsonNullPrefix
 import com.xjb.medicalquestionai.isJsonNullLiteral
@@ -13,9 +10,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +42,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,8 +57,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
@@ -67,6 +78,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -88,14 +100,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -106,15 +121,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.xjb.medicalquestionai.AnalysisTaskState
 import com.xjb.medicalquestionai.AnalysisTaskStatus
 import com.xjb.medicalquestionai.FollowUpStreamState
-import com.xjb.medicalquestionai.LifecycleStopEvent
 import com.xjb.medicalquestionai.MainViewModel
 import com.xjb.medicalquestionai.data.ImageStore
-import com.xjb.medicalquestionai.StopPolicy
-import com.xjb.medicalquestionai.StopReason
 import com.xjb.medicalquestionai.WorkIdentity
 import com.xjb.medicalquestionai.data.AnalysisResult
 import com.xjb.medicalquestionai.data.AnswerMode
@@ -130,13 +142,13 @@ import com.xjb.medicalquestionai.ui.components.CaptureCompletenessCard
 import com.xjb.medicalquestionai.ui.components.CollapsibleSection
 import com.xjb.medicalquestionai.ui.components.ErrorBanner
 import com.xjb.medicalquestionai.ui.components.InfoBanner
+import com.xjb.medicalquestionai.ui.components.QuestionImageViewer
+import com.xjb.medicalquestionai.ui.components.QuickModelSwitcherSheet
 import com.xjb.medicalquestionai.ui.components.QuestionTypeChips
 import com.xjb.medicalquestionai.ui.components.RecognizedQuestionCard
 import com.xjb.medicalquestionai.ui.components.SectionCard
 import com.xjb.medicalquestionai.ui.components.SeenOptionsCard
 import com.xjb.medicalquestionai.ui.components.rememberFileImageRequest
-import com.xjb.medicalquestionai.ui.components.QuestionImageViewer
-import com.xjb.medicalquestionai.ui.components.QuickModelSwitcherSheet
 import com.xjb.medicalquestionai.ui.openTopLevel
 import com.xjb.medicalquestionai.ui.returnFromDetail
 import java.text.SimpleDateFormat
@@ -149,6 +161,13 @@ private data class QuestionUiState(
     val loading: Boolean,
     val question: Question?
 )
+
+private enum class AnswerStage {
+    FORMAL,
+    PREVIEW,
+    SKELETON,
+    NONE
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -181,6 +200,7 @@ fun ResultScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     val showJumpToBottom by remember {
         derivedStateOf { listState.canScrollForward && listState.firstVisibleItemIndex > 1 }
@@ -194,32 +214,47 @@ fun ResultScreen(
     var editError by remember { mutableStateOf<String?>(null) }
     var preparingNext by remember { mutableStateOf(false) }
     var nextError by remember { mutableStateOf<String?>(null) }
-    var leavingResult by remember { mutableStateOf(false) }
     var followUpInput by rememberSaveable(questionId) { mutableStateOf("") }
     var attachImages by rememberSaveable(questionId) { mutableStateOf(false) }
     val activeRequestId = task?.takeIf { it.questionId == questionId && it.isActive }?.requestId
     val followUpRequestId = followUpStreams[questionId]?.requestId
     val workIdentity = WorkIdentity(activeRequestId, followUpRequestId)
-    val latestWorkIdentity = rememberUpdatedState(workIdentity)
 
-    DisposableEffect(lifecycleOwner, questionId) {
-        val observer = LifecycleEventObserver { _, event ->
-            val exit = when (event) {
-                Lifecycle.Event.ON_DESTROY -> LifecycleStopEvent.DESTROY
-                Lifecycle.Event.ON_STOP -> LifecycleStopEvent.STOP
-                else -> LifecycleStopEvent.OTHER
-            }
-            val changing = context.findActivity()?.isChangingConfigurations == true
-            if (StopPolicy.shouldStopOnLifecycle(exit, changing)) {
-                viewModel.stopQuestionWorkAsync(
-                    questionId,
-                    if (exit == LifecycleStopEvent.DESTROY) StopReason.PAGE_EXIT else StopReason.BACKGROUND,
-                    latestWorkIdentity.value
-                )
+    // Report which question the user is actively viewing so completion notifications
+    // are suppressed only when foregrounded on this exact page. Guarding with
+    // `reportedVisible` prevents an exiting screen's onDispose from clearing a newly
+    // entered screen's questionId during navigation transitions.
+    DisposableEffect(lifecycleOwner, viewModel, questionId) {
+        var reportedVisible = false
+        fun reportVisible() {
+            if (!reportedVisible) {
+                reportedVisible = true
+                viewModel.setVisibleResultQuestionId(questionId)
             }
         }
+        fun clearVisible() {
+            if (reportedVisible) {
+                reportedVisible = false
+                viewModel.setVisibleResultQuestionId(null)
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> reportVisible()
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> clearVisible()
+                else -> Unit
+            }
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            reportVisible()
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            clearVisible()
+        }
     }
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(9)
@@ -244,6 +279,40 @@ fun ResultScreen(
     val questionBusy = running != null || questionId in retryingIds || savingInput
     val canChangeQuestion = !questionBusy && !sendingFollowUp
     val canFollowUp = question?.result != null && !question.isAnswerStale && !questionBusy
+
+    // Gentle haptic feedback when the formal answer arrives while the user is
+    // actively viewing this question. Initial emissions of already-completed
+    // history items never trigger feedback.
+    var initialLoadObserved by remember(questionId) { mutableStateOf(false) }
+    var prevHadResult by remember(questionId) { mutableStateOf(false) }
+    var prevRevision by remember(questionId) { mutableStateOf<Long?>(null) }
+    var sawActiveWhileViewing by remember(questionId) { mutableStateOf(false) }
+    val hasFormalResult = question?.result != null
+    val currentRevision = question?.answerRevision
+    val isRunningNow = running != null
+    LaunchedEffect(questionLoading, hasFormalResult, currentRevision, isRunningNow) {
+        if (questionLoading) return@LaunchedEffect
+        if (!initialLoadObserved) {
+            initialLoadObserved = true
+            prevHadResult = hasFormalResult
+            prevRevision = currentRevision
+            sawActiveWhileViewing = isRunningNow
+            return@LaunchedEffect
+        }
+        if (isRunningNow) {
+            sawActiveWhileViewing = true
+        }
+        val answerNewlyArrived = (!prevHadResult && hasFormalResult) ||
+            (sawActiveWhileViewing && hasFormalResult &&
+                prevRevision != null && currentRevision != null && currentRevision > prevRevision!!)
+        if (answerNewlyArrived && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            sawActiveWhileViewing = false
+        }
+        prevHadResult = hasFormalResult
+        prevRevision = currentRevision
+    }
+
     val openImagePicker = {
         imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
@@ -269,21 +338,9 @@ fun ResultScreen(
         question?.let { SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA).format(Date(it.createdAt)) }
     }
     fun exitResult() {
-        if (leavingResult || preparingNext || editSaving) return
-        leavingResult = true
-        scope.launch(Dispatchers.Main.immediate) {
-            try {
-                val outcome = viewModel.stopQuestionWork(questionId, StopReason.PAGE_EXIT, workIdentity)
-                if (outcome.stopped && !outcome.ignored) {
-                    viewModel.consumeAnalysisError()
-                    navController.returnFromDetail()
-                } else {
-                    snackbarHostState.showSnackbar(outcome.message ?: "任务状态已变化，请重试返回")
-                }
-            } finally {
-                leavingResult = false
-            }
-        }
+        if (preparingNext || editSaving) return
+        viewModel.consumeAnalysisError()
+        navController.returnFromDetail()
     }
     BackHandler { exitResult() }
 
@@ -291,14 +348,16 @@ fun ResultScreen(
         topBar = {
             AppTopBar(
                 title = "题目解析",
-                subtitle = if (leavingResult) "正在停止任务…" else questionDate,
+                subtitle = questionDate,
                 onBack = { exitResult() },
                 actions = {
                     if (question != null) {
                         TextButton(
-                            enabled = !preparingNext && !leavingResult,
+                            enabled = !preparingNext,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                             onClick = {
-                                if (preparingNext || leavingResult) return@TextButton
+                                if (preparingNext) return@TextButton
                                 preparingNext = true
                                 nextError = null
                                 scope.launch(Dispatchers.Main.immediate) {
@@ -320,7 +379,11 @@ fun ResultScreen(
                         ) {
                             Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (preparingNext) "准备中…" else "下一题")
+                            Text(
+                                if (preparingNext) "准备中…" else "下一题",
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                         IconButton(onClick = { viewModel.toggleFavorite(questionId) }) {
                             Icon(
@@ -363,7 +426,10 @@ fun ResultScreen(
                 .padding(padding)
         ) {
             when {
-                questionLoading -> ResultLoadingSkeletonPage(statusText = "正在加载解析")
+                questionLoading -> ResultLoadingSkeletonPage(
+                    statusText = "正在加载解析",
+                    backgroundHint = null
+                )
                 question == null -> MissingQuestionCard(
                     onBack = { exitResult() },
                     modifier = Modifier
@@ -373,35 +439,35 @@ fun ResultScreen(
                 else -> {
                     val q = question
                     val result = q.result
+                    val showRetryPreviewAbove = running != null && previewHasAnswer &&
+                        runningPreviewResult != null && result != null
+                    val answerStage = when {
+                        result != null -> AnswerStage.FORMAL
+                        running != null && previewHasAnswer && runningPreviewResult != null -> AnswerStage.PREVIEW
+                        running != null -> AnswerStage.SKELETON
+                        else -> AnswerStage.NONE
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize().testTag("result-list"),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        contentPadding = PaddingValues(
                             start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (running != null && previewHasAnswer && runningPreviewResult != null) {
+                        if (showRetryPreviewAbove && runningPreviewResult != null) {
                             item(key = "answer-preview", contentType = "answer-preview") {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    AnalysisAnswerCard(result = runningPreviewResult, compact = true)
-                                    if (runningPreviewResult.recognizedQuestion.isNotBlank()) {
-                                        RecognizedQuestionCard(runningPreviewResult)
-                                    }
-                                    if (runningPreviewResult.optionsSeen.isNotEmpty()) {
-                                        SeenOptionsCard(runningPreviewResult)
-                                    }
-                                    if (runningPreviewResult.warnings.isNotEmpty()) {
-                                        AnalysisWarningCard(runningPreviewResult.warnings)
-                                    }
-                                    Text(
-                                        if (runningPreview?.isComplete != true) {
-                                            "以上为预览答案，模型仍在核对完整性与格式，最终结果会自动替换。"
-                                        } else {
-                                            "以上为预览答案，已通过格式校验，正在等待最终结果。"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                val previewVisibleState = remember(running?.requestId) {
+                                    MutableTransitionState(false).apply { targetState = true }
+                                }
+                                AnimatedVisibility(
+                                    visibleState = previewVisibleState,
+                                    enter = fadeIn(tween(240)) + expandVertically(tween(260)),
+                                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200))
+                                ) {
+                                    PreviewResultBlock(
+                                        result = runningPreviewResult,
+                                        previewComplete = runningPreview?.isComplete == true
                                     )
                                 }
                             }
@@ -419,14 +485,6 @@ fun ResultScreen(
                                     onCancel = { viewModel.cancelAnalysis() }
                                 )
                             }
-                            if (!previewHasAnswer && result == null) {
-                                item(key = "answer-skeleton", contentType = "answer-skeleton") {
-                                    AnswerSkeletonCard()
-                                }
-                                item(key = "analysis-skeleton", contentType = "analysis-skeleton") {
-                                    AnalysisSkeletonCard()
-                                }
-                            }
                         }
                         if (nextError != null) {
                             item(key = "next-error", contentType = "error") { ErrorBanner(nextError!!) }
@@ -436,10 +494,13 @@ fun ResultScreen(
                                 Column {
                                     ErrorBanner(analysisError!!, onDismiss = viewModel::consumeAnalysisError)
                                     if (analysisError!!.contains("密钥") || analysisError!!.contains("接口") || analysisError!!.contains("模型")) {
-                                        TextButton(onClick = {
-                                            viewModel.consumeAnalysisError()
-                                            navController.openTopLevel("settings")
-                                        }) { Text("前往服务设置") }
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.consumeAnalysisError()
+                                                navController.openTopLevel("settings")
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) { Text("前往服务设置") }
                                     }
                                 }
                             }
@@ -474,7 +535,7 @@ fun ResultScreen(
                                         "failed" ->
                                             "未完成预览：解析失败，以下只保留已生成的部分内容，不是最终答案，不能追问、复制或分享。可点击“重新解析”重新请求。"
                                         else ->
-                                            "未完成预览：离开页面时解析已停止，以下内容不是正式答案，不能追问、复制或分享。可点击“重新解析”重新请求。"
+                                            "未完成预览：本次解析已被停止或中断，以下内容不是正式答案，不能追问、复制或分享。可点击“重新解析”重新请求。"
                                     }
                                 )
                             }
@@ -490,19 +551,53 @@ fun ResultScreen(
                                 }
                             }
                         }
-                        if (result != null) {
-                            if (q.isAnswerStale) {
-                                item(key = "stale-answer-notice", contentType = "notice") {
-                                    InfoBanner("题目已修改，当前显示的是修改前的旧答案；请点击“重新解析”生成对应新题目的答案。")
+                        if (result != null && q.isAnswerStale) {
+                            item(key = "stale-answer-notice", contentType = "notice") {
+                                InfoBanner("题目已修改，当前显示的是修改前的旧答案；请点击“重新解析”生成对应新题目的答案。")
+                            }
+                        }
+                        if (answerStage != AnswerStage.NONE) {
+                            item(key = "answer-stage", contentType = "answer-stage") {
+                                AnimatedContent(
+                                    targetState = answerStage,
+                                    transitionSpec = {
+                                        (fadeIn(animationSpec = tween(260)) + expandVertically(animationSpec = tween(280)))
+                                            .togetherWith(fadeOut(animationSpec = tween(180)) + shrinkVertically(animationSpec = tween(220)))
+                                            .using(SizeTransform(clip = false))
+                                    },
+                                    label = "answer_stage_transition"
+                                ) { stage ->
+                                    when (stage) {
+                                        AnswerStage.FORMAL -> {
+                                            if (result != null) {
+                                                AnalysisAnswerCard(
+                                                    result = result,
+                                                    revealAnswer = answerRevealed,
+                                                    onToggleRevealAnswer = { answerRevealed = !answerRevealed }
+                                                )
+                                            }
+                                        }
+                                        AnswerStage.PREVIEW -> {
+                                            if (runningPreviewResult != null) {
+                                                PreviewResultBlock(
+                                                    result = runningPreviewResult,
+                                                    previewComplete = runningPreview?.isComplete == true
+                                                )
+                                            }
+                                        }
+                                        AnswerStage.SKELETON -> {
+                                            val shimmer = rememberShimmerBrush()
+                                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                AnswerSkeletonCard(shimmer = shimmer)
+                                                AnalysisSkeletonCard(shimmer = shimmer)
+                                            }
+                                        }
+                                        AnswerStage.NONE -> Unit
+                                    }
                                 }
                             }
-                            item(key = "answer", contentType = "answer") {
-                                AnalysisAnswerCard(
-                                    result = result,
-                                    revealAnswer = answerRevealed,
-                                    onToggleRevealAnswer = { answerRevealed = !answerRevealed }
-                                )
-                            }
+                        }
+                        if (result != null) {
                             if (result.needsCaptureCompletenessReview) {
                                 item(key = "capture-completeness", contentType = "notice") {
                                     CaptureCompletenessCard(
@@ -734,6 +829,35 @@ fun ResultScreen(
 }
 
 @Composable
+private fun PreviewResultBlock(
+    result: AnalysisResult,
+    previewComplete: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        AnalysisAnswerCard(result = result, compact = true)
+        if (result.recognizedQuestion.isNotBlank()) {
+            RecognizedQuestionCard(result)
+        }
+        if (result.optionsSeen.isNotEmpty()) {
+            SeenOptionsCard(result)
+        }
+        if (result.warnings.isNotEmpty()) {
+            AnalysisWarningCard(result.warnings)
+        }
+        Text(
+            if (!previewComplete) {
+                "以上为预览答案，模型仍在核对完整性与格式，最终结果会自动替换。"
+            } else {
+                "以上为预览答案，已通过格式校验，正在等待最终结果。"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AnalysisProgressCard(
     task: AnalysisTaskState,
     elapsedMs: Long,
@@ -743,22 +867,23 @@ private fun AnalysisProgressCard(
     onCancel: () -> Unit
 ) {
     val elapsedSeconds = (elapsedMs / 1000L).coerceAtLeast(0L)
-    val currentIndex = when (task.status) {
-        AnalysisTaskStatus.PREPARING -> 0
-        AnalysisTaskStatus.UPLOADING -> 1
-        AnalysisTaskStatus.WAITING -> 2
-        AnalysisTaskStatus.RECEIVING -> 3
-        AnalysisTaskStatus.VALIDATING -> 4
-        else -> 0
-    }
-    val previewResult = task.preview?.toResult()
+    val stages = remember(task.stages, task.status) { resolveDisplayStages(task.stages, task.status) }
+    val previewResult = remember(task.preview) { task.preview?.toResult() }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier
+                .padding(16.dp)
+                .animateContentSize(animationSpec = tween(220))
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -768,44 +893,55 @@ private fun AnalysisProgressCard(
                     Icon(
                         Icons.Outlined.Schedule,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(19.dp)
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    "正在解析 · ${task.mode.label}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(Modifier.weight(1f))
-                Text("已耗时 ${elapsedSeconds}s", style = MaterialTheme.typography.labelMedium)
+                Column(Modifier.weight(1f)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "正在解析 · ${task.mode.label}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                "已耗时 ${formatElapsedTime(elapsedMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "通常需要 10–30 秒 · 切到后台或返回首页也会继续解析",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "通常需要 10–30 秒",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium
-            )
             if (previewComplete || elapsedSeconds >= 20) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     if (previewComplete) "预览答案已生成，正在核对完整性与格式…"
-                    else "仍在等待模型响应，请保持网络连接；可以取消后重试。",
+                    else "仍在等待模型响应，切到后台也会继续解析；需要时可手动取消重试。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(Modifier.height(12.dp))
-            ProgressStageLabels.forEachIndexed { index, label ->
-                StageRow(
-                    index = index,
-                    label = label,
-                    current = index == currentIndex,
-                    done = index < currentIndex
-                )
-            }
+            AnalysisStageList(stages = stages)
             if (showPreviewAnswer && previewResult != null && previewResult.hasAnswerPreview()) {
                 Spacer(Modifier.height(12.dp))
                 AnalysisAnswerCard(result = previewResult, compact = true)
@@ -823,25 +959,18 @@ private fun AnalysisProgressCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            if (task.reasoningPreview.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
-                CollapsibleSection(
-                    title = "思考过程（预览）",
-                    subtitle = "思考内容可能不完整，仅用于观察进度"
+            if (task.isThinking && previewResult?.hasAnswerPreview() != true) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp)
                     Text(
-                        task.reasoningPreview.take(MaxReasoningPreviewChars),
+                        "正在思考…",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    if (task.reasoningPreview.length > MaxReasoningPreviewChars) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "…已截断，完整思考不写入结果",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -850,7 +979,7 @@ private fun AnalysisProgressCard(
                 enabled = !cancelling,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 if (cancelling) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -862,60 +991,6 @@ private fun AnalysisProgressCard(
                     Text("取消解析")
                 }
             }
-        }
-    }
-}
-
-private val ProgressStageLabels = listOf(
-    "准备图片",
-    "上传题目",
-    "等待模型响应",
-    "接收答案",
-    "核对答案"
-)
-
-private const val MaxReasoningPreviewChars = 1600
-private const val MaxFollowUpReasoningChars = 1200
-
-@Composable
-private fun StageRow(index: Int, label: String, current: Boolean, done: Boolean) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val circleColor = when {
-            done -> MaterialTheme.colorScheme.primary
-            current -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        }
-        val contentColor = when {
-            done || current -> MaterialTheme.colorScheme.onPrimary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .background(circleColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (done) {
-                Icon(Icons.Outlined.Check, contentDescription = null, tint = contentColor, modifier = Modifier.size(13.dp))
-            } else {
-                Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = contentColor)
-            }
-        }
-        Spacer(Modifier.width(9.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.weight(1f))
-        if (current) {
-            Text("进行中", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -948,7 +1023,7 @@ private fun resolveStatusBanner(
     "interrupted" -> StatusBannerModel(
         BannerTone.WARNING,
         "上次解析被中断",
-        "应用退出或任务结束后解析未完成，可以重新解析；旧结果会保留。"
+        "应用退出或任务超时后解析未完成，可以重新解析；旧结果会保留。"
     )
     "analyzing", "receiving", "validating", "preparing", "uploading" -> if (noRunningTask) StatusBannerModel(
         BannerTone.WARNING,
@@ -962,6 +1037,7 @@ private fun resolveStatusBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultStatusBanner(
     tone: BannerTone,
@@ -995,16 +1071,15 @@ private fun ResultStatusBanner(
             Spacer(Modifier.height(6.dp))
             Text(message, style = MaterialTheme.typography.bodySmall, color = onContainer)
             Spacer(Modifier.height(10.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = onRetry,
                     enabled = retryEnabled,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
@@ -1013,7 +1088,7 @@ private fun ResultStatusBanner(
                 OutlinedButton(
                     onClick = onSwitchModelRetry,
                     enabled = retryEnabled,
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1052,17 +1127,58 @@ private fun ResultMetaLine(question: Question) {
 private fun QuestionImagesRow(paths: List<String>) {
     var viewingIndex by remember { mutableStateOf<Int?>(null) }
     SectionCard(title = "原题图片") {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             itemsIndexed(paths, key = { index, path -> "$index:$path" }, contentType = { _, _ -> "image" }) { index, path ->
-                AsyncImage(
-                    model = rememberFileImageRequest(path),
-                    contentDescription = "题目图片",
-                    contentScale = ContentScale.Crop,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .size(96.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { viewingIndex = index }
-                )
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        SubcomposeAsyncImage(
+                            model = rememberFileImageRequest(path),
+                            contentDescription = "题目图片",
+                            contentScale = ContentScale.Crop,
+                            loading = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                            },
+                            error = {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.BrokenImage,
+                                        contentDescription = "图片加载失败",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (paths.size > 1) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                contentColor = Color.White,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "${index + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1091,7 +1207,7 @@ private fun ResultActions(
     ) {
         Button(
             onClick = onCopy,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1100,7 +1216,7 @@ private fun ResultActions(
         }
         OutlinedButton(
             onClick = onShare,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1110,7 +1226,7 @@ private fun ResultActions(
         OutlinedButton(
             onClick = onEditQuestion,
             enabled = !busy,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1120,7 +1236,7 @@ private fun ResultActions(
         OutlinedButton(
             onClick = onAddImages,
             enabled = !busy && canAddImages,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             if (addingImages) {
@@ -1134,7 +1250,7 @@ private fun ResultActions(
         OutlinedButton(
             onClick = onRetry,
             enabled = !busy,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1144,7 +1260,7 @@ private fun ResultActions(
         OutlinedButton(
             onClick = onSwitchModelRetry,
             enabled = !busy,
-            modifier = Modifier.heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 14.dp)
         ) {
             Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1159,7 +1275,8 @@ private fun MissingQuestionCard(onBack: () -> Unit, modifier: Modifier = Modifie
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -1184,7 +1301,7 @@ private fun MissingQuestionCard(onBack: () -> Unit, modifier: Modifier = Modifie
                 onClick = onBack,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
             ) { Text("返回首页") }
         }
     }
@@ -1200,7 +1317,7 @@ private fun EmptyResultCard(retryEnabled: Boolean, onRetry: () -> Unit) {
             enabled = retryEnabled,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
         ) {
             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(Modifier.width(6.dp))
@@ -1226,76 +1343,79 @@ private fun FollowUpInputBar(
         shadowElevation = 2.dp,
         color = MaterialTheme.colorScheme.surface
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            if (enabled && (attachAvailable || (value.isBlank() && !sending))) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (attachAvailable) {
-                        item(key = "attach-images", contentType = "attach-images") {
-                            FilterChip(
-                                selected = attachImages,
-                                onClick = { onAttachChange(!attachImages) },
-                                enabled = !sending,
-                                label = { Text("附带原图") }
-                            )
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                if (enabled && (attachAvailable || (value.isBlank() && !sending))) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (attachAvailable) {
+                            item(key = "attach-images", contentType = "attach-images") {
+                                FilterChip(
+                                    selected = attachImages,
+                                    onClick = { onAttachChange(!attachImages) },
+                                    enabled = !sending,
+                                    label = { Text("附带原图") }
+                                )
+                            }
                         }
-                    }
-                    if (value.isBlank() && !sending) {
-                        items(QUICK_FOLLOW_UPS, key = { it }, contentType = { "quick-question" }) { quick ->
-                            SuggestionChip(onClick = { onValueChange(quick) }, label = { Text(quick) })
+                        if (value.isBlank() && !sending) {
+                            items(QUICK_FOLLOW_UPS, key = { it }, contentType = { "quick-question" }) { quick ->
+                                SuggestionChip(onClick = { onValueChange(quick) }, label = { Text(quick) })
+                            }
                         }
                     }
                 }
-            }
-            Row(verticalAlignment = Alignment.Bottom) {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled,
-                    placeholder = {
-                        Text(
-                            when {
-                                !enabled -> "解析完成后可继续追问…"
-                                sending -> "老师正在回答…可先输入下一问"
-                                else -> "追问这道题…"
-                            }
-                        )
-                    },
-                    minLines = 1,
-                    maxLines = 4,
-                    shape = MaterialTheme.shapes.large
-                )
-                Spacer(Modifier.width(8.dp))
-                if (sending) {
-                    Button(
-                        onClick = onStop,
-                        modifier = Modifier.size(48.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = "停止生成", modifier = Modifier.size(20.dp))
-                    }
-                } else {
-                    Button(
-                        onClick = onSend,
-                        enabled = enabled && value.isNotBlank(),
-                        modifier = Modifier.size(48.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送追问", modifier = Modifier.size(20.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled,
+                        placeholder = {
+                            Text(
+                                when {
+                                    !enabled -> "解析完成后可继续追问…"
+                                    sending -> "老师正在回答…可先输入下一问"
+                                    else -> "追问这道题…"
+                                }
+                            )
+                        },
+                        minLines = 1,
+                        maxLines = 4,
+                        shape = MaterialTheme.shapes.large
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (sending) {
+                        Button(
+                            onClick = onStop,
+                            modifier = Modifier.size(48.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = "停止生成", modifier = Modifier.size(20.dp))
+                        }
+                    } else {
+                        Button(
+                            onClick = onSend,
+                            enabled = enabled && value.isNotBlank(),
+                            modifier = Modifier.size(48.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "发送追问", modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }
@@ -1313,7 +1433,24 @@ private fun LazyListScope.followUpItems(
     onDismissError: () -> Unit
 ) {
     item(key = "follow_up_header", contentType = "follow_up_header") {
-        SectionCard(title = "继续追问") {}
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "继续追问",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(Modifier.width(10.dp))
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+        }
     }
     items(messages, key = { "follow_up_${it.id}" }, contentType = { "follow_up_message" }) { message ->
         FollowUpBubble(message, onCopy = onCopyMessage)
@@ -1338,8 +1475,11 @@ private fun LazyListScope.followUpItems(
     if (error != null) {
         item(key = "follow_up_error", contentType = "follow_up_error") {
             Column {
-            ErrorBanner(error)
-            TextButton(onClick = onDismissError) { Text("知道了") }
+                ErrorBanner(error)
+                TextButton(
+                    onClick = onDismissError,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("知道了") }
             }
         }
     }
@@ -1347,7 +1487,6 @@ private fun LazyListScope.followUpItems(
 
 @Composable
 private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit) {
-    var reasoningExpanded by rememberSaveable(stream.questionId) { mutableStateOf(false) }
     val readableContent = remember(stream.content) { stream.content.toReadablePlainText() }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1356,7 +1495,9 @@ private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit
         Surface(
             shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 4.dp, bottomEnd = 14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.widthIn(max = 320.dp)
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .animateContentSize(animationSpec = tween(220))
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 if (stream.content.isBlank()) {
@@ -1364,7 +1505,7 @@ private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            if (stream.reasoningPreview.isNotBlank()) "正在思考…" else "正在生成回答…",
+                            if (stream.isThinking) "正在思考…" else "正在生成回答…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1376,34 +1517,8 @@ private fun FollowUpStreamBubble(stream: FollowUpStreamState, onStop: () -> Unit
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (stream.reasoningPreview.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    TextButton(
-                        onClick = { reasoningExpanded = !reasoningExpanded },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                    ) {
-                        Text(
-                            if (reasoningExpanded) "收起思考过程" else "查看思考过程（预览）",
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    if (reasoningExpanded) {
-                        Text(
-                            stream.reasoningPreview.take(MaxFollowUpReasoningChars),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                        )
-                        if (stream.reasoningPreview.length > MaxFollowUpReasoningChars) {
-                            Text(
-                                "…已截断",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
                 Spacer(Modifier.height(4.dp))
-                TextButton(onClick = onStop, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                TextButton(onClick = onStop, contentPadding = PaddingValues(0.dp)) {
                     Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("停止生成", style = MaterialTheme.typography.labelSmall)
@@ -1441,16 +1556,15 @@ private fun FollowUpBubble(item: FollowUp, onCopy: (String) -> Unit) {
             color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Column(modifier = Modifier.padding(start = 12.dp, top = 9.dp, bottom = if (!isUser) 2.dp else 9.dp, end = 8.dp)) {
                 SelectionContainer {
                     Text(
                         readableContent,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (!isUser && readableContent.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -1459,7 +1573,7 @@ private fun FollowUpBubble(item: FollowUp, onCopy: (String) -> Unit) {
                             Text(
                                 "用量 ${item.usage.totalTokens} tokens",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
@@ -1467,12 +1581,12 @@ private fun FollowUpBubble(item: FollowUp, onCopy: (String) -> Unit) {
                         }
                         IconButton(
                             onClick = { onCopy(readableContent) },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.ContentCopy,
                                 contentDescription = "复制追问回答",
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -1481,12 +1595,6 @@ private fun FollowUpBubble(item: FollowUp, onCopy: (String) -> Unit) {
             }
         }
     }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 @Composable
@@ -1526,7 +1634,7 @@ private fun EditQuestionDialog(
         onDismissRequest = onDismiss,
         title = { Text("修改题目后重新解析") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (!error.isNullOrBlank()) {
                     Text(
                         error,

@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">医学拍题助手</string>
+    <string name="notif_channel_progress_name">解析进度</string>
+    <string name="notif_channel_progress_desc">在后台持续解析题目或生成追问时显示静音进度通知</string>
+    <string name="notif_channel_result_name">解析结果提醒</string>
+    <string name="notif_channel_result_desc">题目解析完成、追问回复或失败时发送提醒通知</string>
+    <string name="notif_action_stop">停止</string>
 </resources>

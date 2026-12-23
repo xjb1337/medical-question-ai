@@ -20,6 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.Dispatchers
@@ -278,6 +279,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 "medical_question.db"
             )
+                .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
@@ -287,8 +289,28 @@ abstract class AppDatabase : RoomDatabase() {
 }
 
 class QuestionRepository(private val dao: QuestionDao) {
-    fun observeHasStoredQuestions(): Flow<Boolean> = dao.observeHasStoredQuestions()
-    fun observeAll(): Flow<List<Question>> = dao.observeAll().mapEntities()
+    fun observeHasStoredQuestions(): Flow<Boolean> = dao.observeHasStoredQuestions().distinctUntilChanged()
+
+    // Reuse parsed Question instances for unchanged rows so unrelated writes (e.g., streaming checkpoints)
+    // do not re-parse JSON for the entire history list.
+    fun observeAll(): Flow<List<Question>> = flow {
+        var cache = emptyMap<String, Pair<QuestionEntity, Question>>()
+        dao.observeAll().distinctUntilChanged().collect { entities ->
+            val nextCache = HashMap<String, Pair<QuestionEntity, Question>>(entities.size)
+            val mapped = entities.map { entity ->
+                val cached = cache[entity.id]
+                val domain = if (cached != null && cached.first == entity) {
+                    cached.second
+                } else {
+                    entity.toDomain()
+                }
+                nextCache[entity.id] = entity to domain
+                domain
+            }
+            cache = nextCache
+            emit(mapped)
+        }
+    }.flowOn(Dispatchers.Default)
 
     fun observeById(id: String): Flow<Question?> = dao.observeById(id).mapEntity()
 
@@ -298,7 +320,9 @@ class QuestionRepository(private val dao: QuestionDao) {
 
     suspend fun getImagePaths(id: String): List<String> = dao.getImagePaths(id)?.decodeImagePaths().orEmpty()
 
-    suspend fun getAllImagePaths(): List<String> = dao.getAllImagePaths().flatMap { it.decodeImagePaths() }
+    suspend fun getAllImagePaths(): List<String> = withContext(Dispatchers.Default) {
+        dao.getAllImagePaths().flatMap { it.decodeImagePaths() }
+    }
 
     suspend fun markInterrupted() = dao.markInterrupted()
 
@@ -349,24 +373,35 @@ class QuestionRepository(private val dao: QuestionDao) {
 
     suspend fun clearAll() = dao.deleteAll()
 
-    private fun Flow<List<QuestionEntity>>.mapEntities(): Flow<List<Question>> =
-        distinctUntilChanged().map { list -> list.map { it.toDomain() } }.flowOn(Dispatchers.Default)
-
     private fun Flow<QuestionEntity?>.mapEntity(): Flow<Question?> =
         distinctUntilChanged().map { it?.toDomain() }.flowOn(Dispatchers.Default)
 }
 
 class FollowUpRepository(private val dao: FollowUpDao) {
     fun observeForQuestion(questionId: String, answerRevision: Long): Flow<List<FollowUp>> =
-        dao.observeForQuestion(questionId, answerRevision).map { list ->
-            list.map { it.toDomain() }
-                .filterNot { it.content.isJsonNullLiteral() || it.content.hasRepeatedJsonNullPrefix() }
-        }.flowOn(Dispatchers.Default)
+        dao.observeForQuestion(questionId, answerRevision)
+            .distinctUntilChanged()
+            .map { list ->
+                list.mapNotNull { entity ->
+                    val domain = entity.toDomain()
+                    if (domain.content.isJsonNullLiteral() || domain.content.hasRepeatedJsonNullPrefix()) {
+                        null
+                    } else {
+                        domain
+                    }
+                }
+            }.flowOn(Dispatchers.Default)
 
     suspend fun getForQuestion(questionId: String, answerRevision: Long): List<FollowUp> =
         withContext(Dispatchers.Default) {
-            dao.getForQuestion(questionId, answerRevision).map { it.toDomain() }
-                .filterNot { it.content.isJsonNullLiteral() || it.content.hasRepeatedJsonNullPrefix() }
+            dao.getForQuestion(questionId, answerRevision).mapNotNull { entity ->
+                val domain = entity.toDomain()
+                if (domain.content.isJsonNullLiteral() || domain.content.hasRepeatedJsonNullPrefix()) {
+                    null
+                } else {
+                    domain
+                }
+            }
         }
 
     suspend fun insert(followUp: FollowUp) = dao.insert(followUp.toEntity())
@@ -451,7 +486,11 @@ fun Question.toEntity(): QuestionEntity = QuestionEntity(
 private fun AnalysisResult.toStoredAnswerJson(): String =
     if (metrics != null || rawJson.isBlank()) toJson() else rawJson
 
-private fun String.decodeImagePaths(): List<String> = runCatching {
-    val array = org.json.JSONArray(this)
-    (0 until array.length()).map { array.getString(it) }
-}.getOrDefault(emptyList())
+private fun String.decodeImagePaths(): List<String> {
+    if (isBlank() || this == "[]") return emptyList()
+    return runCatching {
+        val array = org.json.JSONArray(this)
+        val count = array.length()
+        if (count == 0) emptyList() else List(count) { array.getString(it) }
+    }.getOrDefault(emptyList())
+}

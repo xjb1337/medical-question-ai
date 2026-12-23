@@ -874,12 +874,12 @@ class DeviceFeedbackCoreTest {
     }
 
     @Test
-    fun lifecycleStopPolicyDoesNotStopOnRotationOrPermissionDialogs() {
+    fun lifecycleStopPolicyNeverStopsOnLifecycleExitEvents() {
         assertFalse(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.STOP, changingConfigurations = true))
         assertFalse(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.DESTROY, changingConfigurations = true))
         assertFalse(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.OTHER, changingConfigurations = false))
-        assertTrue(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.STOP, changingConfigurations = false))
-        assertTrue(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.DESTROY, changingConfigurations = false))
+        assertFalse(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.STOP, changingConfigurations = false))
+        assertFalse(StopPolicy.shouldStopOnLifecycle(LifecycleStopEvent.DESTROY, changingConfigurations = false))
     }
 
     @Test

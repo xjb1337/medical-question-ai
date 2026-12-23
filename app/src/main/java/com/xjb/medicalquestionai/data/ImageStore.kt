@@ -10,7 +10,9 @@ import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -27,76 +29,68 @@ class ImageStore(private val context: Context) {
     }
 
     suspend fun importImage(uri: Uri): DraftImage = withContext(Dispatchers.IO) {
-        val tempFile = File.createTempFile("import_", ".img", context.cacheDir)
+        val tempSource = File.createTempFile("src_tmp_", ".img", imagesDir)
         val token = imageToken()
-        val sourceOutput = File(imagesDir, "$SOURCE_PREFIX$token.jpg")
+        var sourceOutput: File? = null
         val displayOutput = File(imagesDir, "$DERIVED_PREFIX$token.jpg")
-        var bitmap: Bitmap? = null
+        var displayBitmap: Bitmap? = null
         try {
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: throw ImageImportException("无法读取这张图片，请重新选择或换一张图片")
             inputStream.use { input ->
-                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                FileOutputStream(tempSource).use { output -> input.copyTo(output) }
             }
 
-            val bounds = decodeBounds(tempFile)
+            val bounds = decodeBounds(tempSource)
                 ?: throw ImageImportException("图片格式无法识别，请换一张 JPG、PNG 或 WEBP 图片")
             val originalWidth = bounds.outWidth
             val originalHeight = bounds.outHeight
+            val sourceExt = sourceExtensionFor(bounds.outMimeType)
+            val finalSource = File(imagesDir, "$SOURCE_PREFIX$token.$sourceExt")
+            moveFileReplacing(tempSource, finalSource)
+            sourceOutput = finalSource
 
+            val orientation = readOrientation(finalSource)
+            val (orientedWidth, orientedHeight) = orientedDimensions(originalWidth, originalHeight, orientation)
+
+            // 仅做一次面向 MAX_DIMENSION 的解码与压缩，不再把原图解码到 4096px 二次编码为 q=95 JPEG。
             val options = BitmapFactory.Options().apply {
-                inSampleSize = calculateSampleSize(originalWidth, originalHeight, MAX_SOURCE_DIMENSION)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inSampleSize = calculateUploadSampleSize(originalWidth, originalHeight)
+                inPreferredConfig = preferredConfigFor(bounds)
             }
-            bitmap = BitmapFactory.decodeFile(tempFile.absolutePath, options)
+            val decoded = BitmapFactory.decodeFile(finalSource.absolutePath, options)
                 ?: throw ImageImportException("图片解码失败，请换一张图片重试")
-
-            val orientation = runCatching {
-                ExifInterface(tempFile.absolutePath).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            bitmap = applyOrientation(bitmap, orientation)
-            bitmap = scaleDownTo(bitmap, MAX_SOURCE_DIMENSION)
-
-            writeBitmap(sourceOutput, bitmap, SOURCE_JPEG_QUALITY)
-
-            val displayBitmap = scaleDownTo(bitmap, MAX_DIMENSION)
-            try {
-                writeBitmap(displayOutput, displayBitmap, JPEG_QUALITY)
-            } finally {
-                if (displayBitmap !== bitmap) displayBitmap.recycle()
-            }
+            displayBitmap = scaleDownTo(applyOrientation(decoded, orientation), MAX_DIMENSION)
+            writeBitmap(displayOutput, displayBitmap, JPEG_QUALITY)
 
             DraftImage(
                 id = UUID.randomUUID().toString(),
                 path = displayOutput.absolutePath,
-                width = bitmap.width,
-                height = bitmap.height,
+                width = orientedWidth,
+                height = orientedHeight,
                 sizeBytes = displayOutput.length(),
                 warnings = importWarnings(originalWidth, originalHeight),
-                sourcePath = sourceOutput.absolutePath
+                sourcePath = finalSource.absolutePath
             )
         } catch (e: ImageImportException) {
-            sourceOutput.delete()
+            sourceOutput?.delete()
             displayOutput.delete()
             throw e
         } catch (e: SecurityException) {
-            sourceOutput.delete()
+            sourceOutput?.delete()
             displayOutput.delete()
             throw ImageImportException("没有权限读取这张图片，请重新选择", e)
         } catch (e: OutOfMemoryError) {
-            sourceOutput.delete()
+            sourceOutput?.delete()
             displayOutput.delete()
             throw ImageImportException("图片过大，设备内存不足，请先缩小图片后重试", e)
         } catch (e: Exception) {
-            sourceOutput.delete()
+            sourceOutput?.delete()
             displayOutput.delete()
             throw ImageImportException("图片处理失败，请重试或换一张图片", e)
         } finally {
-            bitmap?.recycle()
-            tempFile.delete()
+            displayBitmap?.recycle()
+            if (tempSource.exists()) tempSource.delete()
         }
     }
 
@@ -120,8 +114,9 @@ class ImageStore(private val context: Context) {
         var upload: Bitmap? = null
         try {
             if (isOwnedImage(displayFile)) {
-                val sourceTarget = sourceFileFor(displayFile)
+                val sourceTarget = sourceJpegTargetFor(displayFile)
                 writeBitmap(sourceTarget, rotated, SOURCE_JPEG_QUALITY)
+                cleanupOtherSourceSiblings(displayFile, sourceTarget)
                 upload = scaleDownTo(rotated, MAX_DIMENSION)
                 writeBitmap(displayFile, upload, JPEG_QUALITY)
                 ImageMeta(
@@ -192,8 +187,9 @@ class ImageStore(private val context: Context) {
         var upload: Bitmap? = null
         try {
             if (isOwnedImage(displayFile)) {
-                val sourceTarget = sourceFileFor(displayFile)
+                val sourceTarget = sourceJpegTargetFor(displayFile)
                 writeBitmap(sourceTarget, cropped, SOURCE_JPEG_QUALITY)
+                cleanupOtherSourceSiblings(displayFile, sourceTarget)
                 upload = scaleDownTo(cropped, MAX_DIMENSION)
                 writeBitmap(displayFile, upload, JPEG_QUALITY)
                 ImageMeta(
@@ -226,8 +222,8 @@ class ImageStore(private val context: Context) {
     fun delete(path: String) {
         val file = ownedImage(path) ?: return
         val candidates = when {
-            file.name.startsWith(DERIVED_PREFIX) -> listOf(file, sourceFileFor(file))
-            file.name.startsWith(SOURCE_PREFIX) -> listOf(file, displayFileFor(file))
+            file.name.startsWith(DERIVED_PREFIX) -> listOf(file) + sourceSiblingsFor(file)
+            file.name.startsWith(SOURCE_PREFIX) -> listOf(file) + displaySiblingsFor(file)
             else -> listOf(file)
         }
         candidates.distinctBy { it.absolutePath }
@@ -251,30 +247,27 @@ class ImageStore(private val context: Context) {
 
     /**
      * 上传入口的最后一道尺寸保险。新导入图片通常直接读取派生图；
-     * 旧图或调用方误传高清源图时，会在缓存中派生一份 ≤1800 的 JPEG。
+     * 旧图或调用方误传高清源图时，会在内存中直接编码一份 ≤1440 的 JPEG。
      */
     fun readBase64(path: String): String {
         val file = File(path)
         val bounds = decodeBounds(file) ?: error("图片文件不存在或无法读取")
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        val isJpeg = bounds.outMimeType.equals("image/jpeg", ignoreCase = true) ||
+            (bounds.outMimeType.isNullOrBlank() && file.extension.lowercase() in JPEG_EXTENSIONS)
         val alreadyUploadReady = maxSide <= MAX_DIMENSION &&
-            file.extension.lowercase() in JPEG_EXTENSIONS &&
+            isJpeg &&
             !file.name.startsWith(SOURCE_PREFIX)
-        val bytes = try {
+        return try {
             if (alreadyUploadReady) {
-                file.readBytes()
+                val bytes = readFileBytesExact(file)
+                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
             } else {
-                val upload = createUploadJpeg(file)
-                try {
-                    upload.readBytes()
-                } finally {
-                    upload.delete()
-                }
+                encodeUploadJpegBase64(file, bounds)
             }
         } catch (e: OutOfMemoryError) {
             throw ImageImportException("图片过大，设备内存不足，请减少图片数量或缩小图片后重试", e)
         }
-        return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
     }
 
     fun totalBytes(paths: List<String>): Long = paths.sumOf { File(it).length() }
@@ -298,37 +291,57 @@ class ImageStore(private val context: Context) {
         }
     }
 
-    private fun createUploadJpeg(file: File): File {
-        val bounds = decodeBounds(file) ?: error("图片解码失败")
+    private fun encodeUploadJpegBase64(file: File, bounds: BitmapFactory.Options): String {
         val options = BitmapFactory.Options().apply {
             inSampleSize = calculateUploadSampleSize(bounds.outWidth, bounds.outHeight)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = preferredConfigFor(bounds)
         }
-        var bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: error("图片解码失败")
-        val target = File.createTempFile("upload_", ".jpg", context.cacheDir)
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: error("图片解码失败")
+        val bitmap = scaleDownTo(applyOrientation(decoded, readOrientation(file)), MAX_DIMENSION)
+        val initialCapacity = file.length().coerceIn(32L * 1024, 512L * 1024).toInt()
+        val out = ExposedByteArrayOutputStream(initialCapacity)
         try {
-            bitmap = scaleDownTo(bitmap, MAX_DIMENSION)
-            writeBitmap(target, bitmap, JPEG_QUALITY)
-            return target
-        } catch (e: Exception) {
-            target.delete()
-            throw e
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out) || out.size() <= 0) {
+                throw ImageImportException("图片压缩失败，请重试")
+            }
+            return out.toBase64NoWrap()
         } finally {
             bitmap.recycle()
         }
     }
 
+    private fun readFileBytesExact(file: File): ByteArray {
+        val len = file.length()
+        if (len <= 0L || len > Int.MAX_VALUE) return file.readBytes()
+        val expected = len.toInt()
+        val buffer = ByteArray(expected)
+        var offset = 0
+        FileInputStream(file).use { input ->
+            while (offset < expected) {
+                val read = input.read(buffer, offset, expected - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            if (offset == expected && input.read() == -1) {
+                return buffer
+            }
+        }
+        return file.readBytes()
+    }
+
     private fun decodeCrop(sourceFile: File, rect: android.graphics.RectF): Bitmap {
         val bounds = decodeBounds(sourceFile) ?: error("图片解码失败")
-        val region = normalizedCrop(bounds.outWidth, bounds.outHeight, rect)
-        return java.io.FileInputStream(sourceFile).use { stream ->
+        val orientation = readOrientation(sourceFile)
+        val rawRect = mapOrientedRectToRaw(rect, orientation)
+        val region = normalizedCrop(bounds.outWidth, bounds.outHeight, rawRect)
+        val decoded = FileInputStream(sourceFile).use { stream ->
             @Suppress("DEPRECATION")
             val decoder = BitmapRegionDecoder.newInstance(stream, false)
                 ?: error("无法解码图片裁剪区域")
             try {
                 val options = BitmapFactory.Options().apply {
                     inSampleSize = calculateSampleSize(region[2], region[3], MAX_SOURCE_DIMENSION)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inPreferredConfig = preferredConfigFor(bounds)
                 }
                 decoder.decodeRegion(
                     android.graphics.Rect(region[0], region[1], region[0] + region[2], region[1] + region[3]),
@@ -338,16 +351,17 @@ class ImageStore(private val context: Context) {
                 decoder.recycle()
             }
         }
+        return applyOrientation(decoded, orientation)
     }
 
     private fun decodeBounded(file: File, maxDimension: Int): Bitmap? {
         val bounds = decodeBounds(file) ?: return null
         val options = BitmapFactory.Options().apply {
             inSampleSize = calculateSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = preferredConfigFor(bounds)
         }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
-        return scaleDownTo(decoded, maxDimension)
+        return scaleDownTo(applyOrientation(decoded, readOrientation(file)), maxDimension)
     }
 
     private fun decodeBounds(file: File): BitmapFactory.Options? {
@@ -355,6 +369,60 @@ class ImageStore(private val context: Context) {
         return BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { options ->
             BitmapFactory.decodeFile(file.absolutePath, options)
         }.takeIf { it.outWidth > 0 && it.outHeight > 0 }
+    }
+
+    private fun preferredConfigFor(bounds: BitmapFactory.Options): Bitmap.Config =
+        if (bounds.outMimeType.equals("image/jpeg", ignoreCase = true)) {
+            Bitmap.Config.RGB_565
+        } else {
+            Bitmap.Config.ARGB_8888
+        }
+
+    private fun sourceExtensionFor(mimeType: String?): String = when (mimeType?.lowercase()) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        else -> "jpg"
+    }
+
+    private fun readOrientation(file: File): Int = runCatching {
+        ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    private fun orientedDimensions(width: Int, height: Int, orientation: Int): Pair<Int, Int> =
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90,
+            ExifInterface.ORIENTATION_ROTATE_270,
+            ExifInterface.ORIENTATION_TRANSPOSE,
+            ExifInterface.ORIENTATION_TRANSVERSE -> height to width
+            else -> width to height
+        }
+
+    private fun mapOrientedRectToRaw(rect: android.graphics.RectF, orientation: Int): android.graphics.RectF {
+        val l = rect.left.coerceIn(0f, 1f)
+        val t = rect.top.coerceIn(0f, 1f)
+        val r = rect.right.coerceIn(l, 1f)
+        val b = rect.bottom.coerceIn(t, 1f)
+        fun inv(ox: Float, oy: Float): Pair<Float, Float> = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> oy to (1f - ox)
+            ExifInterface.ORIENTATION_ROTATE_180 -> (1f - ox) to (1f - oy)
+            ExifInterface.ORIENTATION_ROTATE_270 -> (1f - oy) to ox
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> (1f - ox) to oy
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> ox to (1f - oy)
+            ExifInterface.ORIENTATION_TRANSPOSE -> oy to ox
+            ExifInterface.ORIENTATION_TRANSVERSE -> (1f - oy) to (1f - ox)
+            else -> ox to oy
+        }
+        val (x1, y1) = inv(l, t)
+        val (x2, y2) = inv(r, b)
+        return android.graphics.RectF(
+            minOf(x1, x2),
+            minOf(y1, y2),
+            maxOf(x1, x2),
+            maxOf(y1, y2)
+        )
     }
 
     private fun writeBitmap(file: File, bitmap: Bitmap, quality: Int) {
@@ -369,13 +437,17 @@ class ImageStore(private val context: Context) {
             if (!compressed || temp.length() <= 0L) {
                 throw ImageImportException("图片保存失败，请重试")
             }
-            try {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: Exception) {
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
+            moveFileReplacing(temp, file)
         } finally {
             temp.delete()
+        }
+    }
+
+    private fun moveFileReplacing(source: File, target: File) {
+        try {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -440,17 +512,41 @@ class ImageStore(private val context: Context) {
         return oriented
     }
 
-    private fun cropSource(displayFile: File): File = sourceFileFor(displayFile).takeIf { it.isFile } ?: displayFile
+    private fun cropSource(displayFile: File): File =
+        sourceSiblingsFor(displayFile).firstOrNull() ?: displayFile
 
-    private fun sourceFileFor(file: File): File {
-        if (file.name.startsWith(SOURCE_PREFIX)) return file
-        val stem = file.name.removePrefix(DERIVED_PREFIX)
-        return File(file.parentFile, "$SOURCE_PREFIX$stem")
+    private fun tokenFor(file: File): String = when {
+        file.name.startsWith(DERIVED_PREFIX) -> file.nameWithoutExtension.removePrefix(DERIVED_PREFIX)
+        file.name.startsWith(SOURCE_PREFIX) -> file.nameWithoutExtension.removePrefix(SOURCE_PREFIX)
+        else -> file.nameWithoutExtension
     }
 
-    private fun displayFileFor(file: File): File {
-        val stem = file.name.removePrefix(SOURCE_PREFIX)
-        return File(file.parentFile, "$DERIVED_PREFIX$stem")
+    private fun sourceJpegTargetFor(file: File): File {
+        if (file.name.startsWith(SOURCE_PREFIX) && file.extension.lowercase() in JPEG_EXTENSIONS) return file
+        return File(file.parentFile, "$SOURCE_PREFIX${tokenFor(file)}.jpg")
+    }
+
+    private fun sourceSiblingsFor(file: File): List<File> {
+        if (file.name.startsWith(SOURCE_PREFIX)) return listOf(file).filter { it.isFile }
+        val parent = file.parentFile ?: return emptyList()
+        val prefix = "$SOURCE_PREFIX${tokenFor(file)}."
+        return parent.listFiles { child -> child.isFile && child.name.startsWith(prefix) }
+            ?.sortedBy { if (it.extension.lowercase() in JPEG_EXTENSIONS) 0 else 1 }
+            .orEmpty()
+    }
+
+    private fun displaySiblingsFor(file: File): List<File> {
+        val parent = file.parentFile ?: return emptyList()
+        val prefix = "$DERIVED_PREFIX${tokenFor(file)}."
+        return parent.listFiles { child -> child.isFile && child.name.startsWith(prefix) }
+            ?.toList()
+            .orEmpty()
+    }
+
+    private fun cleanupOtherSourceSiblings(displayFile: File, keep: File) {
+        sourceSiblingsFor(displayFile).forEach { sibling ->
+            if (sibling.absolutePath != keep.absolutePath) sibling.delete()
+        }
     }
 
     private fun ownedImage(path: String): File? {
@@ -464,11 +560,16 @@ class ImageStore(private val context: Context) {
 
     private fun imageToken(): String = "${System.currentTimeMillis()}_${UUID.randomUUID()}"
 
+    private class ExposedByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun toBase64NoWrap(): String =
+            android.util.Base64.encodeToString(buf, 0, count, android.util.Base64.NO_WRAP)
+    }
+
     companion object {
         const val MAX_IMAGES = 9
-        const val MAX_DIMENSION = 1800
+        const val MAX_DIMENSION = 1440
         const val MAX_SOURCE_DIMENSION = 4096
-        const val JPEG_QUALITY = 86
+        const val JPEG_QUALITY = 80
         const val SOURCE_JPEG_QUALITY = 95
         const val MIN_CROP_SHORT_SIDE = 400
         private const val LOW_RES_THRESHOLD = 900

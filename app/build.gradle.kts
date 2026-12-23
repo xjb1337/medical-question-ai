@@ -22,6 +22,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "UPDATE_REPOSITORY", "\"xjb1337/medical-question-ai\"")
+        resourceConfigurations += listOf("zh", "en")
     }
 
     signingConfigs {
@@ -37,7 +38,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (releaseStoreFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }

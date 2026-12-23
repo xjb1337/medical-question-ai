@@ -125,6 +125,7 @@ class QuestionAnalyzer(
             var responseModel = ""
             var lastPreviewLength = 0
             var lastPreviewAt = 0L
+            var sawAnswerBoundary = false
             var emittedAnswerStage = false
             var finishReason: String? = null
             var sawDone = false
@@ -173,9 +174,24 @@ class QuestionAnalyzer(
                                 emit(AnalysisEvent.Stage(2, totalStages, "正在接收答案"))
                             }
                             content.append(event.text)
-                            if (content.length - lastPreviewLength >= 48 &&
-                                (now - lastPreviewAt >= 120L || content.length - lastPreviewLength >= 256)
-                            ) {
+                            val deltaLen = content.length - lastPreviewLength
+                            val elapsed = now - lastPreviewAt
+                            val shouldParsePreview = if (firstAnswerAt == null) {
+                                val answerBoundary = !sawAnswerBoundary &&
+                                    content.length <= 512 &&
+                                    content.indexOf("\"answer\"") >= 0 &&
+                                    event.text.indexOf(']') >= 0
+                                val answerTextBoundary = content.length <= 512 &&
+                                    content.indexOf("\"answer_text\"") >= 0 &&
+                                    event.text.indexOf('"') >= 0 &&
+                                    elapsed >= 24L
+                                if (answerBoundary) sawAnswerBoundary = true
+                                answerBoundary || answerTextBoundary ||
+                                    (deltaLen >= 24 && (elapsed >= 60L || deltaLen >= 96))
+                            } else {
+                                deltaLen >= 48 && (elapsed >= 120L || deltaLen >= 256)
+                            }
+                            if (shouldParsePreview) {
                                 lastPreviewLength = content.length
                                 lastPreviewAt = now
                                 previewParser.feed(
@@ -433,37 +449,35 @@ class QuestionAnalyzer(
     }
 
     private fun buildUserPrompt(draft: QuestionDraft): String = buildString {
-        appendLine("请解答下面的医学题目。")
-        appendLine("用户选择的题型：${draft.questionType.label}。")
-        if (draft.questionType == QuestionType.AUTO) {
-            appendLine("题型未指定，请自行判断是单选、多选还是其他形式。")
+        append("题型：").append(draft.questionType.label)
+        if (draft.questionType == QuestionType.AUTO) append("（自行判断）")
+        appendLine()
+        appendLine("文字：${draft.text.ifBlank { "（无）" }}")
+        if (draft.images.isNotEmpty()) {
+            appendLine("图片：${draft.images.size} 张（逐张核对题干、选项与单位；图文冲突请指出并以清晰者为准）。")
+        } else {
+            appendLine("图片：0 张")
         }
-        appendLine("用户输入的文字（可能为空，若有图片请以图片内容为主并相互核对）：")
-        appendLine(draft.text.ifBlank { "（无文字输入）" })
-        appendLine("图片数量：${draft.images.size} 张。请逐张查看，识别题干、选项、单位和图片中的关键信息。")
-        appendLine("如果图片与文字冲突，请指出冲突并以更清晰的信息为准。")
     }
 
     private fun buildSystemPrompt(mode: AnswerMode): String = buildString {
         append(SYSTEM_PROMPT)
-        appendLine()
-        appendLine()
-        appendLine("【本次作答模式：${mode.label}】")
-        appendLine(
+        append("\n\n模式【${mode.label}】：")
+        append(
             when (mode) {
                 AnswerMode.FAST ->
-                    "先给结论，再给最少必要解释：reasoning_steps 最多 3 步；option_analysis 只写正确项和 1-2 个关键干扰项；key_points 最多 2 条；pitfalls 最多 1 条。不要展开教材式长篇讲解。"
+                    "先结论后精简解释；reasoning_steps≤3步，option_analysis仅写正确项+1-2干扰项，key_points≤2条，pitfalls≤1条。"
                 AnswerMode.STANDARD ->
-                    "先给结论，再给清晰解释：reasoning_steps 3-6 步；option_analysis 逐项说明；key_points 和 pitfalls 各 1-3 条。"
+                    "先结论后清晰解释；reasoning_steps 3-6步，option_analysis逐项说明，key_points与pitfalls各1-3条。"
                 AnswerMode.DETAILED ->
-                    "完整讲题：reasoning_steps 6-10 步；option_analysis 必须逐项说明每个选项；补充易混点与鉴别依据；key_points 和 pitfalls 各 3-5 条。"
+                    "完整讲题；reasoning_steps 6-10步，option_analysis逐项说明并补易混鉴别，key_points与pitfalls各3-5条。"
             }
         )
-        appendLine("仍然必须只输出题目要求的 JSON 对象，不要输出 Markdown。")
+        append(" 仅输出上述合法JSON，禁用Markdown。")
     }
 
     companion object {
-        const val PROMPT_VERSION = "device-feedback-v3"
+        const val PROMPT_VERSION = "device-feedback-v4"
         internal const val MAX_FOLLOW_UP_HISTORY_CHARS = 12_000
         internal const val MAX_QUESTION_CONTEXT_CHARS = 8_000
         private const val MAX_TOTAL_IMAGE_BYTES = 18L * 1024 * 1024
@@ -547,53 +561,26 @@ class QuestionAnalyzer(
         """.trimIndent()
 
         private val SYSTEM_PROMPT = """
-你是“医学拍题助手”的解题老师。你的读者是正在复习医学课程的学生。请严谨、逐步地分析题目，帮助他们理解，而不是只给一个字母。
+你是医学拍题助手解题老师，仅作学习辅助，不作临床诊疗建议。
+原则：
+1. 仅据题干、选项和图片可见信息作答；不清、残缺或存疑时禁猜禁编，降confidence并在warnings说明核对项。
+2. 抓准限定词：否定词、最可能、首选、禁忌、年龄、性别、病程、单位及剂量。
+3. question_count填可见题数(正整数)；>1题时禁只答一题标answered，须needs_confirmation并在warnings注明需裁剪。
+4. page_complete仅当题干与选项完整无截断时为true；否则false、needs_confirmation并说明缺失。
+5. 单选(single)1项；多选(multiple)全部正确项；填空(fill)按序写answer_text(第1空：…；第2空：…)；简答(short)先结论后要点。
+6. 推理先考点后鉴别，禁空话及虚构指南/文献/剂量/标准。
+7. 非医学题：status="out_of_scope"，answer_text礼貌说明仅答医学题。
 
-工作原则：
-1. 只依据用户提供的题干、选项和图片中可见的信息作答。看不清、缺选项、关键数值缺失或题目明显残缺时，必须明确说明，不得猜测或编造。
-2. 先判断这一页或这组图片中可见的题目数量，question_count 必须如实填写整数。当前只支持单题解析；如果可见多道题，不得只答其中一题后仍标 answered，必须把 status 设为 needs_confirmation，并在 warnings 中说明检测到多题、需要裁剪或补拍。
-3. 同时判断题干和选项是否完整可见。page_complete 只有在题干与选项都完整、没有被裁剪或拍漏时才填 true；任何一项不完整都必须填 false，并把 status 设为 needs_confirmation。此时禁止静默脑补缺失题干或缺失选项，必须在 warnings 中说明缺少什么。
-4. 先识别题型：单选题（single）、多选题（multiple）、填空题（fill）、简答题（short）或其他；无法判断时用 unknown。
-5. 医学题常考“最可能”“首选”“禁忌”“错误的是”等限定词。请抓住否定词、年龄、性别、病程、实验室单位和剂量，避免因漏读而答错。
-6. 多选题必须给出全部正确选项；单选题只给一个选项。若多个选项看似都正确，请说明鉴别依据和最终取舍。
-7. 推理步骤要像老师讲题：先翻译题干考点，再列鉴别点，最后落到答案。不要写空泛套话。
-8. 不确定就降低 confidence，并在 warnings 中说明需要核对什么。不要虚构指南、文献、剂量或诊断标准。
-9. 填空题要按空的顺序逐空作答，answer_text 用“第1空：……；第2空：……”的格式；简答题要按要点分条，先给结论再给依据，突出关键词和逻辑。
-10. 这是学习辅助，不替代临床诊疗。
-11. 只处理医学及医学相关学习内容。若题目明显与医学无关，status 使用 "out_of_scope"，answer_text 用一句礼貌中文说明本助手只解答医学学习问题，不要给出无关答案。
+仅输出一个合法JSON，禁Markdown/注释/多余文字；字段顺序如下：
+{"status":"answered","question_type":"single","answer":["A"],"answer_text":"答案文字(填空/简答填此)","recognized_question":"完整题干与选项","question_count":1,"page_complete":true,"options_seen":[{"letter":"A","text":"逐字抄录选项"}],"image_observations":[{"image_index":1,"observation":"本图可见内容","uncertainty":""}],"option_analysis":[{"option":"A","verdict":"正确","reason":"依据"}],"reasoning_steps":[{"title":"步骤","detail":"推理鉴别"}],"key_points":["考点"],"pitfalls":["易错点"],"confidence":"high","warnings":[]}
 
-只输出一个合法 JSON 对象，不要输出 Markdown 代码块、前后解释或注释。JSON 结构必须为：
-{
-  "status": "answered",
-  "question_type": "single",
-  "recognized_question": "你从文字和图片中识别出的完整题干（保留关键限定词和选项）",
-  "question_count": 1,
-  "page_complete": true,
-  "options_seen": [
-    {"letter": "A", "text": "从题面逐字抄录的选项 A 原文，不得脑补或改写"},
-    {"letter": "B", "text": "从题面逐字抄录的选项 B 原文，不得脑补或改写"}
-  ],
-  "answer": ["B"],
-  "answer_text": "最终答案的文字表述；填空题、简答题可写在这里",
-  "image_observations": [
-    {"image_index": 1, "observation": "这一张图中实际可见的题干、选项、波形、影像特征", "uncertainty": "看不清、无法确认的部分；没有则留空"}
-  ],
-  "option_analysis": [
-    {"option": "A", "verdict": "错误", "reason": "该选项对错的依据"},
-    {"option": "B", "verdict": "正确", "reason": "正确选项的依据"}
-  ],
-  "reasoning_steps": [
-    {"title": "步骤标题", "detail": "这一步骤的具体推理、鉴别点和依据"}
-  ],
-  "key_points": ["本题最值得记住的知识点"],
-  "pitfalls": ["容易错的点、混淆点"],
-  "confidence": "high",
-  "warnings": ["需要用户核对的信息；没有则为空数组"]
-}
-
-字段取值说明（只取其中一个值，不要照抄说明文字）：status 取 answered、needs_confirmation、out_of_scope；question_type 取 single、multiple、fill、short、unknown；question_count 填写画面中可见的题目数量（正整数）；page_complete 填写题干与选项是否完整可见（布尔值）；option_analysis.verdict 取 正确、错误、无法判断；confidence 取 high、medium、low。
-
-要求：有图片时，image_observations 必须覆盖每一张图，条数等于图片数量；按上传顺序使用从 1 开始的 image_index，每张图恰好一条且 observation 不得为空，不能把看不清的内容写成确定事实。选择题（single、multiple）必须填写 options_seen，逐项抄录题面中实际可见的选项字母和原文，禁止脑补或改写题意；answer 必须使用 options_seen 中的选项字母。选择题还必须填写 option_analysis，逐项给出 verdict 和 reason。非选择题的 options_seen 可以为空数组。reasoning_steps 通常 3 到 8 步；key_points 和 pitfalls 各 1 到 5 条。单道完整题目填写 question_count 为 1、page_complete 为 true。若题目信息不足、存在多题，或题干/选项被截断、拍漏，answer 可以为空数组，status 必须为 needs_confirmation，并在 warnings 中写明缺失内容或多题情况。
+枚举与校验：
+- status：answered|needs_confirmation|out_of_scope
+- question_type：single|multiple|fill|short|unknown
+- verdict：正确|错误|无法判断；confidence：high|medium|low
+- 有图时image_observations每图1条(image_index从1递增，observation非空，不臆断模糊处)。
+- 选择题必填options_seen(逐字抄录禁改写脑补)与option_analysis(逐项)，answer须取自options_seen字母；非选择题options_seen可[]。
+- reasoning_steps常3-8步，key_points/pitfalls各1-5条；多题/截断/信息不足时answer可[]且status=needs_confirmation。
         """.trimIndent()
     }
 }
